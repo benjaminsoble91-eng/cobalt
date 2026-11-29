@@ -45,7 +45,21 @@ BOOL SHUninstall(NSString *bundleId) {
     @try { return [ws uninstallApplication:bundleId withOptions:nil]; } @catch (__unused id e) { return NO; }
 }
 
-static BOOL SHStartPurchase(NSString *adamId, NSError **err) {
+// StoreKit sometimes answers a download request with a temporary failure — most often
+// "Cannot connect to iTunes Store" when Apple throttles many requests fired close together,
+// or a timed-out / dropped connection. These clear on their own if we wait and try again.
+static BOOL SHIsTransientStoreError(NSString *s) {
+    if (!s.length) return NO;
+    NSString *l = s.lowercaseString;
+    return [l containsString:@"cannot connect"] || [l containsString:@"could not connect"] ||
+           [l containsString:@"timed out"] || [l containsString:@"timeout"] ||
+           [l containsString:@"network connection was lost"] || [l containsString:@"try again"] ||
+           [l containsString:@"not available"] || [l containsString:@"temporarily"];
+}
+
+// Returns the purchase result string ("… ok" or "… error=…"), or nil if the callback hadn't
+// fired within 2 min (the install may still be coming). Sets *err only on a hard setup failure.
+static NSString *SHStartPurchase(NSString *adamId, NSError **err) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         dlopen("/System/Library/PrivateFrameworks/StoreKitUI.framework/StoreKitUI", RTLD_NOW);
@@ -55,7 +69,7 @@ static BOOL SHStartPurchase(NSString *adamId, NSError **err) {
           Offer = NSClassFromString(@"SKUIItemOffer"), Ctx = NSClassFromString(@"SKUIClientContext");
     if (!Center || !Item || !Offer || !Ctx) {
         if (err) *err = [NSError errorWithDomain:@"ShelfStore" code:1 userInfo:@{ NSLocalizedDescriptionKey: @"StoreKitUI classes missing on this iOS" }];
-        return NO;
+        return nil;
     }
 
     // Same buy parameters the App Store sends for a free "Get" (or a re-download of something you own).
@@ -67,7 +81,7 @@ static BOOL SHStartPurchase(NSString *adamId, NSError **err) {
         [item setValue:@"iosSoftware" forKey:@"_itemKindString"];
     } @catch (id e) {
         if (err) *err = [NSError errorWithDomain:@"ShelfStore" code:2 userInfo:@{ NSLocalizedDescriptionKey: [NSString stringWithFormat:@"SKUIItem layout changed: %@", e] }];
-        return NO;
+        return nil;
     }
 
     __block NSString *result = nil;
@@ -89,11 +103,12 @@ static BOOL SHStartPurchase(NSString *adamId, NSError **err) {
             dispatch_semaphore_signal(sem);
         }];
     });
-    if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 120 * NSEC_PER_SEC)) != 0)
+    if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 120 * NSEC_PER_SEC)) != 0) {
         SHLog(@"  purchase callback didn't fire in 2 min, still watching for the install");
-    else
-        SHLog(@"  purchase sent: %@", [result stringByReplacingOccurrencesOfString:@"\n" withString:@" "]);
-    return YES;
+        return nil;
+    }
+    SHLog(@"  purchase sent: %@", [result stringByReplacingOccurrencesOfString:@"\n" withString:@" "]);
+    return result;
 }
 
 NSString *SHStoreFetch(NSString *adamId, NSString *bundleId, NSString *version, NSTimeInterval timeout, NSError **err) {
@@ -103,7 +118,29 @@ NSString *SHStoreFetch(NSString *adamId, NSString *bundleId, NSString *version, 
         SHLog(@"  %@ %@ already installed on the iPad", bundleId, have);
         return path;
     }
-    if (!SHStartPurchase(adamId, err)) return nil;
+    // Fire the purchase. If StoreKit answers with a transient error (Apple throttling rapid
+    // downloads, a dropped connection), back off and try again a few times instead of waiting
+    // out the whole install timeout for a download that never started.
+    for (int tries = 0; ; tries++) {
+        NSError *perr = nil;
+        NSString *res = SHStartPurchase(adamId, &perr);
+        if (perr) { if (err) *err = perr; return nil; }   // hard setup failure, not worth retrying
+        if (res && SHIsTransientStoreError(res) && tries < 3) {
+            // maybe it slipped through anyway
+            NSString *v = nil; NSString *p = SHInstalledPath(bundleId, &v);
+            if (p && (!version || [v isEqualToString:version])) { SHLog(@"  installed %@ %@", bundleId, v); return p; }
+            int delay = 20 * (tries + 1);   // 20s, 40s, 60s
+            SHLog(@"  store didn't connect, retrying in %ds (try %d/3)", delay, tries + 1);
+            sleep(delay);
+            continue;
+        }
+        if (res && SHIsTransientStoreError(res)) {
+            if (err) *err = [NSError errorWithDomain:@"ShelfStore" code:4 userInfo:@{ NSLocalizedDescriptionKey:
+                [NSString stringWithFormat:@"The App Store wouldn't connect after 3 tries (%@). It's usually busy/throttled — try this app again in a few minutes.", res] }];
+            return nil;
+        }
+        break;   // "ok", some other response, or callback still pending: wait for the install
+    }
 
     NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:timeout];
     NSString *lastSeen = have;
