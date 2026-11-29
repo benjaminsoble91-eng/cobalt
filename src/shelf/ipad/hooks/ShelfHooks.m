@@ -95,12 +95,52 @@ static void ImageAdded(const struct mach_header *mh, intptr_t slide) {
     if (!gInstalldHooked) TryHookInstalld();
 }
 
+#pragma mark - diagnostics: who rejects an install?
+
+// Logs install/store errors with the method that created them, so a block we don't catch yet
+// shows up in View Log with its exact name.
+static IMP gOrigErrInit;
+static id Shelf_errInit(NSError *self, SEL _cmd, NSString *domain, NSInteger code, NSDictionary *info) {
+    static int count = 0;
+    if (count < 40 && domain && ([domain containsString:@"MIInstaller"] || [domain containsString:@"ASD"] ||
+                                 [domain containsString:@"SSError"] || [domain containsString:@"Install"])) {
+        count++;
+        NSString *desc = info[NSLocalizedDescriptionKey] ?: info[@"NSLocalizedFailureReason"] ?: @"";
+        NSArray *stack = [NSThread callStackSymbols];
+        NSMutableArray *frames = [NSMutableArray array];
+        for (NSUInteger i = 1; i < stack.count && frames.count < 6; i++) {
+            NSString *f = stack[i];
+            NSRange r = [f rangeOfString:@"[" ];
+            [frames addObject:r.location != NSNotFound ? [f substringFromIndex:r.location] : [f substringFromIndex:MIN((NSUInteger)52, f.length)]];
+        }
+        HLog(@"error %@ %ld: %@\n    via %@", domain, (long)code, desc, [frames componentsJoinedByString:@"\n    via "]);
+    }
+    return ((id (*)(id, SEL, NSString *, NSInteger, NSDictionary *))gOrigErrInit)(self, _cmd, domain, code, info);
+}
+
+static void ListVersionMethods(void) {
+    for (NSString *name in @[ @"MIBundle", @"MIExecutableBundle", @"MIAppBundle", @"MIInstallableBundle" ]) {
+        Class c = NSClassFromString(name); if (!c) continue;
+        unsigned n = 0; Method *ms = class_copyMethodList(c, &n);
+        NSMutableArray *hits = [NSMutableArray array];
+        for (unsigned i = 0; i < n; i++) {
+            NSString *sel = NSStringFromSelector(method_getName(ms[i]));
+            if ([sel rangeOfString:@"OSVersion" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                [sel rangeOfString:@"Applicable" options:NSCaseInsensitiveSearch].location != NSNotFound) [hits addObject:sel];
+        }
+        free(ms);
+        if (hits.count) HLog(@"%@ version methods: %@", name, [hits componentsJoinedByString:@", "]);
+    }
+}
+
 #pragma mark -
 
 __attribute__((constructor)) static void ShelfHooksInit(void) {
     @autoreleasepool {
         gProc = NSProcessInfo.processInfo.processName;
         gSpoof = SpoofVersion();
+        Method em = class_getInstanceMethod(NSError.class, @selector(initWithDomain:code:userInfo:));
+        if (em) gOrigErrInit = method_setImplementation(em, (IMP)Shelf_errInit);
         if ([gProc isEqualToString:@"installd"]) {
             TryHookInstalld();
             if (!gInstalldHooked) {
@@ -108,6 +148,7 @@ __attribute__((constructor)) static void ShelfHooksInit(void) {
                 _dyld_register_func_for_add_image(ImageAdded); // fires for already-loaded images too
             }
             HLog(@"active (OS checks %@)", gInstalldHooked ? @"hooked" : @"pending");
+            ListVersionMethods();
         } else {
             Method m = class_getInstanceMethod(NSMutableURLRequest.class, @selector(setValue:forHTTPHeaderField:));
             if (m) gOrigSetHeader = method_setImplementation(m, (IMP)Shelf_setValue);

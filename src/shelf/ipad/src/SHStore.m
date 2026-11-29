@@ -76,7 +76,16 @@ static BOOL SHStartPurchase(NSString *adamId, NSError **err) {
         id center = [Center defaultCenter];
         id purchases = [center _newPurchasesWithItems:@[item]];
         [center _performPurchases:purchases hasBundlePurchase:NO withClientContext:[Ctx defaultContext] completionBlock:^(id r) {
-            result = [r description];
+            NSMutableArray *parts = [NSMutableArray array];
+            for (id item in ([r isKindOfClass:NSArray.class] ? r : (r ? @[r] : @[]))) {
+                id e = SHVal(item, @"error");
+                id resp = SHVal(item, @"responseDictionary") ?: SHVal(item, @"response");
+                NSString *cm = [resp isKindOfClass:NSDictionary.class] ? (resp[@"customerMessage"] ?: resp[@"failureType"]) : nil;
+                [parts addObject:[NSString stringWithFormat:@"%@%@%@", NSStringFromClass([item class]),
+                    e ? [NSString stringWithFormat:@" error=%@", [e respondsToSelector:@selector(localizedDescription)] ? [e localizedDescription] : e] : @" ok",
+                    cm ? [NSString stringWithFormat:@" store says: %@", cm] : @""]];
+            }
+            result = parts.count ? [parts componentsJoinedByString:@"; "] : @"(empty response)";
             dispatch_semaphore_signal(sem);
         }];
     });

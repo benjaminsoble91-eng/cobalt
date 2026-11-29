@@ -62,6 +62,8 @@ static NSURLSession *SHSession(void) {
     static NSURLSession *s; static dispatch_once_t once;
     dispatch_once(&once, ^{
         NSURLSessionConfiguration *c = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+        c.URLCache = nil;   // GitHub's contents API is cacheable; a stale sha makes every PUT 409
+        c.requestCachePolicy = NSURLRequestReloadIgnoringLocalAndRemoteCacheData;
         c.timeoutIntervalForResource = 60 * 60; // big IPAs
         c.HTTPMaximumConnectionsPerHost = 4;
         s = [NSURLSession sessionWithConfiguration:c];
@@ -82,6 +84,8 @@ static SHResponse *SHFinish(NSData *data, NSURLResponse *resp, NSError *error) {
 SHResponse *SHRequest(NSString *method, NSString *url, NSDictionary *headers, NSData *body, NSTimeInterval timeout) {
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:url]];
     req.HTTPMethod = method; req.HTTPBody = body; req.timeoutInterval = timeout ?: 60;
+    req.cachePolicy = NSURLRequestReloadIgnoringLocalAndRemoteCacheData;
+    [req setValue:@"no-cache" forHTTPHeaderField:@"Cache-Control"];
     [headers enumerateKeysAndObjectsUsingBlock:^(id k, id v, BOOL *stop) { [req setValue:v forHTTPHeaderField:k]; }];
     __block SHResponse *out;
     dispatch_semaphore_t sem = dispatch_semaphore_create(0);
@@ -161,13 +165,23 @@ static NSString *SHEsc(NSString *p) {
     return d ?: [NSData data];
 }
 
+static NSMutableDictionary<NSString *, NSString *> *SHKnownSha(void) {
+    static NSMutableDictionary *d; static dispatch_once_t o; dispatch_once(&o, ^{ d = [NSMutableDictionary dictionary]; });
+    return d;
+}
+
 - (BOOL)putFile:(NSString *)path data:(NSData *)data message:(NSString *)msg {
-    for (int attempt = 0; attempt < 3; attempt++) { // retry on sha races
+    for (int attempt = 0; attempt < 4; attempt++) { // retry on sha races
         NSString *sha = nil; [self getFile:path sha:&sha];
+        @synchronized (SHKnownSha()) { if (attempt == 0 && SHKnownSha()[path]) sha = SHKnownSha()[path]; }
         NSMutableDictionary *b = [@{ @"message": msg, @"content": [data base64EncodedStringWithOptions:0] } mutableCopy];
         if (sha) b[@"sha"] = sha;
         SHResponse *r = SHRequest(@"PUT", [self api:[@"/contents/" stringByAppendingString:SHEsc(path)]], [self hdr], SHJSON(b), 60);
-        if (r.status == 200 || r.status == 201) return YES;
+        if (r.status == 200 || r.status == 201) {
+            NSString *newSha = [r json][@"content"][@"sha"];
+            @synchronized (SHKnownSha()) { if (newSha) SHKnownSha()[path] = newSha; }
+            return YES;
+        }
         SHLog(@"github put %@ -> %ld %@", path, (long)r.status, r.error ?: [[NSString alloc] initWithData:r.body encoding:4]);
         if (r.status != 409 && r.status != 422) break;
         sleep(2);
@@ -176,6 +190,7 @@ static NSString *SHEsc(NSString *p) {
 }
 
 - (BOOL)deleteFile:(NSString *)path sha:(NSString *)sha message:(NSString *)msg {
+    @synchronized (SHKnownSha()) { [SHKnownSha() removeObjectForKey:path]; }
     SHResponse *r = SHRequest(@"DELETE", [self api:[@"/contents/" stringByAppendingString:SHEsc(path)]], [self hdr],
                               SHJSON(@{ @"message": msg, @"sha": sha ?: @"" }), 30);
     return r.status == 200;

@@ -146,20 +146,15 @@ NSError *SHDecryptBundle(NSString *installedApp, NSString *outApp, NSUInteger *d
     [fm removeItemAtPath:[outApp stringByAppendingPathComponent:@"com.apple.WatchPlaceholder"] error:nil];
 
     NSUInteger count = 0;
-    NSDirectoryEnumerator *en = [fm enumeratorAtURL:[NSURL fileURLWithPath:outApp]
-                         includingPropertiesForKeys:@[NSURLIsRegularFileKey, NSURLIsSymbolicLinkKey, NSURLFileSizeKey]
-                                            options:0 errorHandler:nil];
-    for (NSURL *u in en) {
-        NSNumber *reg, *lnk, *size;
-        [u getResourceValue:&reg forKey:NSURLIsRegularFileKey error:nil];
-        [u getResourceValue:&lnk forKey:NSURLIsSymbolicLinkKey error:nil];
-        [u getResourceValue:&size forKey:NSURLFileSizeKey error:nil];
-        if (!reg.boolValue || lnk.boolValue || size.unsignedLongLongValue < 0x4000) continue;
-
-        NSString *rel = [u.path substringFromIndex:outApp.length];
-        NSString *src = [installedApp stringByAppendingString:rel];
+    // relative paths: iOS reports /var as /private/var, so never slice absolute paths
+    NSDirectoryEnumerator *en = [fm enumeratorAtPath:outApp];
+    for (NSString *rel in en) {
+        NSDictionary *attrs = en.fileAttributes;
+        if (![attrs.fileType isEqualToString:NSFileTypeRegular] || attrs.fileSize < 0x4000) continue;
+        NSString *dst = [outApp stringByAppendingPathComponent:rel];
+        NSString *src = [installedApp stringByAppendingPathComponent:rel];
         BOOL enc = NO;
-        NSError *e = SHDecryptFile(src, u.path, &enc);
+        NSError *e = SHDecryptFile(src, dst, &enc);
         if (e) return e;
         if (enc) { count++; SHLog(@"  decrypted %@", rel); }
     }

@@ -3,15 +3,15 @@ Label: Cobalt
 Suite: stable
 Version: 1.0
 Codename: cobalt
-Date: Sun, 29 Nov 2026 01:46:13 UTC
+Date: Sun, 29 Nov 2026 02:43:06 UTC
 Architectures: iphoneos-arm64 iphoneos-arm
 Components: main
 Description: Cobalt - a hand-built source for jailbreak tweaks and TrollStore apps.
 MD5Sum:
- 1e262863b3bad43911a01d27e984cec6 32031 Packages
- 005751d20dd3e7fb14f5bb6429743a9a 5761 Packages.gz
- c2b92a24db6d1cb3d985ec92867ad470 5552 Packages.bz2
+ 2ed8f685182312f12c21515be5694dcc 32987 Packages
+ a6f33c7cd124d4c5772930d05288a43e 5867 Packages.gz
+ b77153d650201e2ad7a501c2f2989d6f 5690 Packages.bz2
 SHA256:
- 10b9bcf8a9e82aceaeda812aa184a2d8d73c4ec8b71375760dfe53523cd95261 32031 Packages
- c5d71971782d29d24e842d7bd9b071b8e925d08bd1f4b65f78610f5134d0f949 5761 Packages.gz
- cc0635d5e9f9546e50e2e9e7ce16e29c70e8fc738ae07486a0e1cd5a2f23b5d6 5552 Packages.bz2
+ 49dfd6f6ceb401d31dc8c84c3a56b0eed1a15c503fd188731a21969d40f0200c 32987 Packages
+ 3b0360d67972b736962dce594e894d2fc36be9f24cd9fe4fc778931278a57a8f 5867 Packages.gz
+ c3a4302b4a60113289f4719fbffa91ad85f6948d037c35ac30a756aa3966ac55 5690 Packages.bz2
