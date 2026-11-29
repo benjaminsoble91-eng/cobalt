@@ -65,7 +65,7 @@
         {
           "class": "DepictionTableTextView",
           "title": "Version",
-          "text": "1.2"
+          "text": "1.3"
         },
         {
           "class": "DepictionTableTextView",
@@ -107,6 +107,17 @@
       "tabname": "Changelog",
       "class": "DepictionStackView",
       "views": [
+        {
+          "class": "DepictionSubheaderView",
+          "title": "1.3",
+          "useBoldText": true,
+          "useBottomMargin": false
+        },
+        {
+          "class": "DepictionMarkdownView",
+          "markdown": "- Fixed \"requires a newer version of iPadOS\": the installd hook now catches every OS-version check and waits for installd to load it.\n- Failed installs clean up their placeholder icon and give up after 20 minutes instead of 45.\n- View Log now includes the version-hook log.",
+          "useSpacing": true
+        },
         {
           "class": "DepictionSubheaderView",
           "title": "1.2",

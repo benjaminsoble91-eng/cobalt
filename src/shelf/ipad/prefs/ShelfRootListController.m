@@ -145,6 +145,9 @@ static NSMutableDictionary *ReadRaw(void) {
 
 - (void)showLog {
     NSString *log = [NSString stringWithContentsOfFile:SH_LOG encoding:NSUTF8StringEncoding error:nil] ?: @"(no log yet: shelfd hasn't written anything)";
+    NSString *hooks = [NSString stringWithContentsOfFile:@"/var/tmp/shelfhooks.log" encoding:NSUTF8StringEncoding error:nil];
+    if (hooks.length > 8000) hooks = [hooks substringFromIndex:hooks.length - 8000];
+    log = [NSString stringWithFormat:@"%@\n\n--- version hooks ---\n%@", log, hooks.length ? hooks : @"(nothing yet: hooks haven't loaded into appstored/installd)"];
     if (log.length > 60000) log = [log substringFromIndex:log.length - 60000];
     UIViewController *vc = [UIViewController new];
     vc.title = @"Shelf Log";
