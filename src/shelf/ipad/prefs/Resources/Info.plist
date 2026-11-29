@@ -6,8 +6,8 @@
 	<key>CFBundleIdentifier</key><string>com.mymculture.shelf.prefs</string>
 	<key>CFBundleName</key><string>ShelfPrefs</string>
 	<key>CFBundlePackageType</key><string>BNDL</string>
-	<key>CFBundleShortVersionString</key><string>1.7.3</string>
-	<key>CFBundleVersion</key><string>173</string>
+	<key>CFBundleShortVersionString</key><string>1.7.4</string>
+	<key>CFBundleVersion</key><string>174</string>
 	<key>NSPrincipalClass</key><string>ShelfRootListController</string>
 </dict>
 </plist>
