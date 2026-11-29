@@ -65,7 +65,7 @@
         {
           "class": "DepictionTableTextView",
           "title": "Version",
-          "text": "1.4.3"
+          "text": "1.4.4"
         },
         {
           "class": "DepictionTableTextView",
@@ -107,6 +107,17 @@
       "tabname": "Changelog",
       "class": "DepictionStackView",
       "views": [
+        {
+          "class": "DepictionSubheaderView",
+          "title": "1.4.4",
+          "useBoldText": true,
+          "useBottomMargin": false
+        },
+        {
+          "class": "DepictionMarkdownView",
+          "markdown": "- Apps that bundle an Apple Watch app (YouTube Music and many others) now install: the Watch app is removed from installd's temporary copy before validation, since iOS 15 can't validate a watchOS 10 app and an iPad can't use it anyway.",
+          "useSpacing": true
+        },
         {
           "class": "DepictionSubheaderView",
           "title": "1.4.3",

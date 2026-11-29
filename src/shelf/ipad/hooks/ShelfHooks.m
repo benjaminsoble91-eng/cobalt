@@ -68,7 +68,32 @@ static BOOL IsWatchBundle(id bundle) {
     return NO;
 }
 
+static NSString *BundlePath(id bundle) {
+    @try {
+        id url = [bundle respondsToSelector:@selector(bundleURL)] ? [bundle valueForKey:@"bundleURL"] : nil;
+        return [url isKindOfClass:NSURL.class] ? [url path] : nil;
+    } @catch (__unused id e) { return nil; }
+}
+
+// iOS 15 can't install a newer-format Apple Watch app (it has no watchOS 10 to compare against),
+// and an iPad can't use one anyway. When installd checks the main app in its temporary staging
+// copy, take the Watch folder out of that copy before installd ever looks at it.
+static void StripWatchFromStaging(id bundle) {
+    NSString *p = BundlePath(bundle);
+    if (![p containsString:@"installd.staging"] || ![p hasSuffix:@".app"] ||
+        ![p.stringByDeletingLastPathComponent.lastPathComponent isEqualToString:@"Payload"]) return;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    for (NSString *dir in @[ @"Watch", @"com.apple.WatchPlaceholder" ]) {
+        NSString *w = [p stringByAppendingPathComponent:dir];
+        if (![fm fileExistsAtPath:w]) continue;
+        NSError *e = nil;
+        BOOL ok = [fm removeItemAtPath:w error:&e];
+        HLog(@"%@ %@ from %@%@", ok ? @"removed" : @"couldn't remove", dir, p.lastPathComponent, ok ? @"" : [@": " stringByAppendingString:e.localizedDescription]);
+    }
+}
+
 static BOOL Shelf_osCheck(id self, SEL _cmd, void *a, void *b, void *c, void *d) {
+    if (!IsWatchBundle(self)) StripWatchFromStaging(self);
     if (IsWatchBundle(self)) {
         IMP orig = NULL;
         for (Class k = object_getClass(self); k && !orig; k = class_getSuperclass(k))
@@ -159,6 +184,14 @@ static void ListVersionMethods(void) {
         }
         free(ms);
         if (hits.count) HLog(@"%@ version methods: %@", name, [hits componentsJoinedByString:@", "]);
+        // also note watch-related methods, in case the Watch app needs handling elsewhere
+        ms = class_copyMethodList(c, &n); NSMutableArray *w = [NSMutableArray array];
+        for (unsigned i = 0; i < n; i++) {
+            NSString *sel = NSStringFromSelector(method_getName(ms[i]));
+            if ([sel rangeOfString:@"watch" options:NSCaseInsensitiveSearch].location != NSNotFound) [w addObject:sel];
+        }
+        free(ms);
+        if (w.count) HLog(@"%@ watch methods: %@", name, [w componentsJoinedByString:@", "]);
     }
 }
 
