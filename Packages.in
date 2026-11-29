@@ -917,3 +917,41 @@ Depiction: depictions/com.mymculture.shelf.html
 SileoDepiction: depictions/native/com.mymculture.shelf.json
 Tag: role::enduser
 
+Package: com.mymculture.nosleep
+Version: 1.0
+Architecture: iphoneos-arm
+Maintainer: MYM Culture
+Depends: mobilesubstrate (>= 0.9.5000), preferenceloader, firmware (>= 14.0)
+Filename: debs/com.mymculture.nosleep_1.0_iphoneos-arm.deb
+Size: 5514
+MD5sum: 167cce8b7e454de36f29037cc79bd654
+SHA1: 8b32226d406295c83c15b69d82fa9388b3d5339f
+SHA256: 451a3126fcb8bcbe859a7ff571206e453a9a3bb5dc2408395f4354c13c03bd47
+Section: Tweaks
+Description: Your screen never dims, times out or auto-locks. Lock screen included.
+Author: MYM Culture
+Name: NoSleep
+Icon: assets/icon_com.mymculture.nosleep.png
+Depiction: depictions/com.mymculture.nosleep.html
+SileoDepiction: depictions/native/com.mymculture.nosleep.json
+Tag: role::enduser
+
+Package: com.mymculture.nosleep
+Version: 1.0
+Architecture: iphoneos-arm64
+Maintainer: MYM Culture
+Depends: mobilesubstrate (>= 0.9.5000), preferenceloader, firmware (>= 14.0)
+Filename: debs/com.mymculture.nosleep_1.0_iphoneos-arm64.deb
+Size: 5550
+MD5sum: f3f881e560d849a193684db3840cbcb2
+SHA1: aca97605f91484d2d7988d04d45ec708404fb05f
+SHA256: 52b1829da04b779e62a0bb1a02862a5642c4fc0f2ae6a6249c20fabfe44329f5
+Section: Tweaks
+Description: Your screen never dims, times out or auto-locks. Lock screen included.
+Author: MYM Culture
+Name: NoSleep
+Icon: assets/icon_com.mymculture.nosleep.png
+Depiction: depictions/com.mymculture.nosleep.html
+SileoDepiction: depictions/native/com.mymculture.nosleep.json
+Tag: role::enduser
+
