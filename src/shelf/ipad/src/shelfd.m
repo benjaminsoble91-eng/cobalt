@@ -81,7 +81,9 @@ static NSString *Stock(NSString *adamId) {
 
     SetStatus(adamId, name, @"working", @"Downloading on the iPad");
     NSError *err = nil;
-    NSString *installed = SHStoreFetch(adamId, bundleId, latest, 20 * 60, &err);
+    // New to the shelf: any installed copy will do (an app's own version string often differs
+    // from the App Store's, e.g. LinkedIn 2026.1119.0824 vs 9.1.592). Updating: wait for a change.
+    NSString *installed = SHStoreFetch(adamId, bundleId, existing ? latest : nil, 20 * 60, &err);
     if (!installed) {
         // a failed install leaves a greyed-out placeholder icon that blocks the next try
         if (!wasInstalled) SHUninstall(bundleId);
@@ -93,7 +95,7 @@ static NSString *Stock(NSString *adamId) {
 
     NSString *gotVersion = nil; SHInstalledPath(bundleId, &gotVersion);
     if (latest && gotVersion && ![gotVersion isEqualToString:latest])
-        SHLog(@"[%@] App Store gave %@ (latest is %@): spoof hooks may not be active", name, gotVersion, latest);
+        SHLog(@"[%@] app says version %@, App Store lists %@", name, gotVersion, latest);
 
     SetStatus(adamId, name, @"working", @"Decrypting");
     NSString *work = [SH_WORK stringByAppendingPathComponent:adamId];

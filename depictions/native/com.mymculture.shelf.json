@@ -65,7 +65,7 @@
         {
           "class": "DepictionTableTextView",
           "title": "Version",
-          "text": "1.4.2"
+          "text": "1.4.3"
         },
         {
           "class": "DepictionTableTextView",
@@ -107,6 +107,17 @@
       "tabname": "Changelog",
       "class": "DepictionStackView",
       "views": [
+        {
+          "class": "DepictionSubheaderView",
+          "title": "1.4.3",
+          "useBoldText": true,
+          "useBottomMargin": false
+        },
+        {
+          "class": "DepictionMarkdownView",
+          "markdown": "- Apps already on the iPad are used as-is when first stocked, even when the app's own version string differs from the App Store's (e.g. LinkedIn). No more 20-minute wait on those.",
+          "useSpacing": true
+        },
         {
           "class": "DepictionSubheaderView",
           "title": "1.4.2",
