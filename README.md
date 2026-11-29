@@ -23,6 +23,7 @@ src/dopathemes/         DopaThemes (writes extra themes + icons into the Dopamin
 src/trollamine/         source for Trollamine Installer (installer app + add-on library) + build.sh
 src/meowbrek2installer/      meowbrek2 Installer (.deb: installs TrollStore if missing, then meowbrek2 via TrollStore, then removes itself; rootless palera1n, iOS 15)
 src/splice/              Splice (app: injects .deb/.dylib tweaks into a decrypted .ipa and builds the modded .ipa; bundles its own substrate shim) + build.sh -> .debs + tipa/Splice.tipa
+src/shelf/               Shelf (iPad daemon + Settings pane .deb, plus Shelf.ipa phone app) + build.sh in ipad/ and phone/
 src/trollduplicatorinstaller/  TrollDuplicator Installer (.deb that installs TrollDuplicator via TrollStore, then removes itself)
 ```
 

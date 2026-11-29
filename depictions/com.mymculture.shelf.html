@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shelf</title>
+<style>
+  :root{--bg:#070c20;--panel:#0e1a44;--line:#1b2d66;--cobalt2:#6ea2ff;--ink:#eaf1ff;--mut:#9fb3e6}
+  *{box-sizing:border-box}
+  body{margin:0;font:16px/1.6 -apple-system,BlinkMacSystemFont,"SF Pro Text",Segoe UI,Roboto,sans-serif;
+    color:var(--ink);background:linear-gradient(180deg,#0a1230,#070c20);padding:18px}
+  .head{display:flex;gap:14px;align-items:center;margin-bottom:18px}
+  .head img{width:64px;height:64px;border-radius:15px;box-shadow:0 6px 18px rgba(0,0,0,.4)}
+  .head h1{margin:0;font-size:22px}
+  .head .sub{color:var(--mut);font-size:13px;font-family:ui-monospace,Menlo,monospace}
+  .sec{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:16px 18px;margin-bottom:14px}
+  .sec h2{margin:0 0 8px;font-size:13px;text-transform:uppercase;letter-spacing:.08em;color:var(--cobalt2)}
+  p{margin:0 0 10px;color:#d4deff}
+  ol{margin:6px 0 0;padding-left:20px;color:#d4deff}
+  li{margin:4px 0}
+  ul{margin:6px 0 0;padding-left:20px;color:#d4deff}
+  b{color:#fff}
+  .kv{display:flex;justify-content:space-between;border-top:1px solid var(--line);padding:9px 0;font-size:14px}
+  .kv:first-of-type{border-top:0}
+    .btn{display:inline-block;margin-top:6px;padding:10px 16px;border-radius:12px;background:#3c78ff;color:#fff;text-decoration:none;font-weight:600}
+  code{font-family:ui-monospace,Menlo,monospace;font-size:14px;color:#cfe0ff}
+  .kv span:last-child{color:var(--mut);font-family:ui-monospace,Menlo,monospace}
+</style>
+</head>
+<body>
+  <div class="head">
+    <img src="../assets/icon_com.mymculture.shelf.png" alt="">
+    <div>
+      <h1>Shelf</h1>
+      <div class="sub">com.mymculture.shelf</div>
+    </div>
+  </div>
+
+  <div class="sec">
+    <h2>About</h2>
+    <p><b>Shelf</b> is your own decrypted App Store. This iPad does the work: it downloads an app with its own App Store account, decrypts it without opening it, and uploads the IPA to your <b>private</b> GitHub repo.</p>
+    <p>On your phone, the <b>Shelf</b> app (Shelf.ipa) browses that repo like the App Store. Tap GET and the decrypted IPA goes straight to your sideloader.</p>
+  </div>
+
+  <div class="sec">
+    <h2>Phone app</h2>
+    <p>Install this on your phone with your sideloader. It's the store you actually shop from.</p>
+    <a class="btn" href="../tipa/Shelf.ipa" download>Download Shelf.ipa</a>
+  </div>
+
+  <div class="sec">
+    <h2>How to use</h2>
+    <ol>
+      <li>Make a <b>private</b> GitHub repo and a fine-grained token for just that repo with <b>Contents: Read and write</b>.</li>
+      <li>Install Shelf, then open <b>Settings → Shelf</b>, enter your username, repo and token, and tap <b>Connect</b>.</li>
+      <li>Install <b>Shelf.ipa</b> on your phone with your sideloader and enter the same three things.</li>
+      <li>Request apps from Search or Popular on the phone, or from Settings → Shelf on the iPad. They show up on your shelf a few minutes later.</li>
+    </ol>
+  </div>
+
+  <div class="sec">
+    <h2>Features</h2>
+    <ul>
+      <li>Built-in <b>Popular</b> list (Social, Music & Video, Games, Everyday) with <b>Stock All</b>.</li>
+      <li>Apps that need iOS 16, 17 or 18 still download and install (version check bypass built in, no AppStoreTroller needed).</li>
+      <li>Decrypts with <code>mremap_encrypted</code>, so apps never launch on the iPad.</li>
+      <li>Auto-updates your shelf apps every 12 hours.</li>
+      <li>Removes each app from the iPad after it's stocked, to save space.</li>
+      <li>Live progress on the phone: Queued → Downloading → Decrypting → Uploading.</li>
+    </ul>
+  </div>
+
+  <div class="sec">
+    <h2>Good to know</h2>
+    <p>Personal use only: your repo must be private, and Shelf refuses to use a public one. Paid apps only work if the iPad's Apple ID already owns them. The iPad has to be on and jailbroken to stock or update apps; the phone app works anywhere.</p>
+  </div>
+
+  <div class="sec">
+    <h2>Information</h2>
+    <div class="kv"><span>Version</span><span>1.2</span></div>
+    <div class="kv"><span>Section</span><span>Utilities</span></div>
+    <div class="kv"><span>Compatibility</span><span>iOS 15 rootless (Dopamine), iPad or iPhone</span></div>
+    <div class="kv"><span>Requires</span><span>zip, preferenceloader</span></div>
+    <div class="kv"><span>Phone app</span><span>Shelf.ipa, any iOS 15+, install with a sideloader</span></div>
+    <div class="kv"><span>Source</span><span>Cobalt</span></div>
+  </div>
+</body>
+</html>

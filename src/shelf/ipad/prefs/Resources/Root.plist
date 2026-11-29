@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>title</key><string>Shelf</string>
+	<key>items</key>
+	<array>
+		<dict><key>cell</key><string>PSGroupCell</string><key>id</key><string>statusGroup</string>
+			<key>label</key><string>Status</string></dict>
+		<dict><key>cell</key><string>PSTitleValueCell</string><key>label</key><string>Shelf</string>
+			<key>id</key><string>statusCell</string><key>key</key><string>status</string>
+			<key>get</key><string>readValue:</string></dict>
+
+		<dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>GitHub</string>
+			<key>footerText</key><string>A PRIVATE repo and a fine-grained token for just that repo with Contents: Read and write. Use the same three on your phone.</string></dict>
+		<dict><key>cell</key><string>PSEditTextCell</string><key>label</key><string>Username</string><key>key</key><string>owner</string>
+			<key>placeholder</key><string>your GitHub name</string><key>noAutoCorrect</key><true/><key>autoCaps</key><string>none</string>
+			<key>get</key><string>readValue:</string><key>set</key><string>writeValue:specifier:</string></dict>
+		<dict><key>cell</key><string>PSEditTextCell</string><key>label</key><string>Repo</string><key>key</key><string>repo</string>
+			<key>placeholder</key><string>shelf</string><key>noAutoCorrect</key><true/><key>autoCaps</key><string>none</string>
+			<key>get</key><string>readValue:</string><key>set</key><string>writeValue:specifier:</string></dict>
+		<dict><key>cell</key><string>PSSecureEditTextCell</string><key>label</key><string>Token</string><key>key</key><string>token</string>
+			<key>placeholder</key><string>github_pat_…</string><key>noAutoCorrect</key><true/><key>autoCaps</key><string>none</string>
+			<key>get</key><string>readValue:</string><key>set</key><string>writeValue:specifier:</string></dict>
+		<dict><key>cell</key><string>PSEditTextCell</string><key>label</key><string>Country</string><key>key</key><string>country</string>
+			<key>placeholder</key><string>us</string><key>noAutoCorrect</key><true/><key>autoCaps</key><string>none</string>
+			<key>get</key><string>readValue:</string><key>set</key><string>writeValue:specifier:</string></dict>
+		<dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>Connect</string><key>action</key><string>connect</string></dict>
+
+		<dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>Add an App</string>
+			<key>footerText</key><string>Pick from Popular, paste an App Store link, or just search and Request from the Shelf app on your phone.</string></dict>
+		<dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>Popular Apps</string><key>action</key><string>showPopular</string></dict>
+		<dict><key>cell</key><string>PSEditTextCell</string><key>label</key><string>Link</string><key>key</key><string>addLink</string>
+			<key>placeholder</key><string>apps.apple.com/…/id123456789</string><key>noAutoCorrect</key><true/><key>autoCaps</key><string>none</string>
+			<key>keyboard</key><string>URL</string>
+			<key>get</key><string>readValue:</string><key>set</key><string>writeValue:specifier:</string></dict>
+		<dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>Add to Shelf</string><key>action</key><string>addApp</string></dict>
+
+		<dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>Options</string></dict>
+		<dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>Auto-Update Shelf Apps</string><key>key</key><string>autoUpdate</string>
+			<key>default</key><true/><key>get</key><string>readValue:</string><key>set</key><string>writeValue:specifier:</string></dict>
+		<dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>Remove Apps After Stocking</string><key>key</key><string>removeAfter</string>
+			<key>default</key><true/><key>get</key><string>readValue:</string><key>set</key><string>writeValue:specifier:</string></dict>
+
+		<dict><key>cell</key><string>PSGroupCell</string><key>footerText</key><string>Shelf runs in the background whenever the iPad is jailbroken. The Settings page just configures it.</string></dict>
+		<dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>Check Queue Now</string><key>action</key><string>kick</string></dict>
+		<dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>View Log</string><key>action</key><string>showLog</string></dict>
+	</array>
+</dict>
+</plist>

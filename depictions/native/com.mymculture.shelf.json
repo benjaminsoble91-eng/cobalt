@@ -1,0 +1,124 @@
+{
+  "minVersion": "0.1",
+  "class": "DepictionTabView",
+  "tintColor": "#3c78ff",
+  "headerImage": "https://benjaminsoble91-eng.github.io/cobalt/assets/banner_com.mymculture.shelf.png",
+  "tabs": [
+    {
+      "tabname": "Details",
+      "class": "DepictionStackView",
+      "views": [
+        {
+          "class": "DepictionMarkdownView",
+          "markdown": "**Shelf** is your own decrypted App Store. This iPad does the work: it downloads an app with its own App Store account, decrypts it without opening it, and uploads the IPA to your **private** GitHub repo.\n\nOn your phone, the **Shelf** app (Shelf.ipa) browses that repo like the App Store. Tap GET and the decrypted IPA goes straight to your sideloader.",
+          "useSpacing": true
+        },
+        {
+          "class": "DepictionTableButtonView",
+          "title": "Download Shelf.ipa (phone app)",
+          "action": "https://benjaminsoble91-eng.github.io/cobalt/tipa/Shelf.ipa",
+          "openExternal": true
+        },
+        {
+          "class": "DepictionSeparatorView"
+        },
+        {
+          "class": "DepictionHeaderView",
+          "title": "How to use"
+        },
+        {
+          "class": "DepictionMarkdownView",
+          "markdown": "1. Make a **private** GitHub repo and a fine-grained token for just that repo with **Contents: Read and write**.\n2. Install Shelf, then open **Settings → Shelf**, enter your username, repo and token, and tap **Connect**.\n3. Install **Shelf.ipa** on your phone with your sideloader and enter the same three things.\n4. Request apps from Search or Popular on the phone, or from Settings → Shelf on the iPad. They show up on your shelf a few minutes later.",
+          "useSpacing": true
+        },
+        {
+          "class": "DepictionSeparatorView"
+        },
+        {
+          "class": "DepictionHeaderView",
+          "title": "Features"
+        },
+        {
+          "class": "DepictionMarkdownView",
+          "markdown": "- Built-in **Popular** list (Social, Music & Video, Games, Everyday) with **Stock All**.\n- Apps that need iOS 16, 17 or 18 still download and install (version check bypass built in, no AppStoreTroller needed).\n- Decrypts with `mremap_encrypted`, so apps never launch on the iPad.\n- Auto-updates your shelf apps every 12 hours.\n- Removes each app from the iPad after it's stocked, to save space.\n- Live progress on the phone: Queued → Downloading → Decrypting → Uploading.",
+          "useSpacing": true
+        },
+        {
+          "class": "DepictionSeparatorView"
+        },
+        {
+          "class": "DepictionHeaderView",
+          "title": "Good to know"
+        },
+        {
+          "class": "DepictionMarkdownView",
+          "markdown": "Personal use only: your repo must be private, and Shelf refuses to use a public one. Paid apps only work if the iPad's Apple ID already owns them. The iPad has to be on and jailbroken to stock or update apps; the phone app works anywhere.",
+          "useSpacing": true
+        },
+        {
+          "class": "DepictionSeparatorView"
+        },
+        {
+          "class": "DepictionHeaderView",
+          "title": "Information"
+        },
+        {
+          "class": "DepictionTableTextView",
+          "title": "Version",
+          "text": "1.2"
+        },
+        {
+          "class": "DepictionTableTextView",
+          "title": "Section",
+          "text": "Utilities"
+        },
+        {
+          "class": "DepictionTableTextView",
+          "title": "Compatibility",
+          "text": "iOS 15 rootless (Dopamine), iPad or iPhone"
+        },
+        {
+          "class": "DepictionTableTextView",
+          "title": "Requires",
+          "text": "zip, preferenceloader"
+        },
+        {
+          "class": "DepictionTableTextView",
+          "title": "Phone app",
+          "text": "Shelf.ipa, any iOS 15+, install with a sideloader"
+        },
+        {
+          "class": "DepictionTableTextView",
+          "title": "Source",
+          "text": "Cobalt"
+        },
+        {
+          "class": "DepictionSeparatorView"
+        },
+        {
+          "class": "DepictionTableButtonView",
+          "title": "Cobalt storefront",
+          "action": "https://benjaminsoble91-eng.github.io/cobalt/",
+          "openExternal": true
+        }
+      ]
+    },
+    {
+      "tabname": "Changelog",
+      "class": "DepictionStackView",
+      "views": [
+        {
+          "class": "DepictionSubheaderView",
+          "title": "1.2",
+          "useBoldText": true,
+          "useBottomMargin": false
+        },
+        {
+          "class": "DepictionMarkdownView",
+          "markdown": "- Initial release on Cobalt: background daemon, version-check bypass, Settings pane with Popular apps, and the Shelf phone app.",
+          "useSpacing": true
+        }
+      ]
+    }
+  ]
+}
