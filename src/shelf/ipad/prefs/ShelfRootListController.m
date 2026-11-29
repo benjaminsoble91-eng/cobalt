@@ -166,17 +166,22 @@ static NSMutableDictionary *ReadRaw(void) {
     [self presentViewController:a animated:YES completion:nil];
 }
 
-- (void)showLog {
+// The log text shown in the Log screen: shelfd's log plus the tail of the hooks log.
+static NSString *ShelfLogText(void) {
     NSString *log = [NSString stringWithContentsOfFile:SH_LOG encoding:NSUTF8StringEncoding error:nil] ?: @"(no log yet: shelfd hasn't written anything)";
     NSString *hooks = [NSString stringWithContentsOfFile:@"/var/tmp/shelfhooks.log" encoding:NSUTF8StringEncoding error:nil];
     if (hooks.length > 8000) hooks = [hooks substringFromIndex:hooks.length - 8000];
     log = [NSString stringWithFormat:@"%@\n\n--- version hooks ---\n%@", log, hooks.length ? hooks : @"(nothing yet: hooks haven't loaded into appstored/installd)"];
     if (log.length > 60000) log = [log substringFromIndex:log.length - 60000];
+    return log;
+}
+
+- (void)showLog {
     UIViewController *vc = [UIViewController new];
     vc.title = @"Shelf Log";
     UITextView *tv = [[UITextView alloc] initWithFrame:vc.view.bounds];
     tv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    tv.editable = NO; tv.text = log;
+    tv.editable = NO; tv.text = ShelfLogText();
     tv.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
     tv.textContainerInset = UIEdgeInsetsMake(12, 10, 12, 10);
     [vc.view addSubview:tv];
@@ -194,5 +199,22 @@ static NSMutableDictionary *ReadRaw(void) {
         }]];
     [self.navigationController pushViewController:vc animated:YES];
     dispatch_async(dispatch_get_main_queue(), ^{ [tv scrollRangeToVisible:NSMakeRange(tv.text.length, 0)]; });
+
+    // Live: re-read every 2 s while the screen is showing. Follows new lines only if you're already
+    // at the bottom; scrolled up to read something, it leaves you where you are. The timer holds the
+    // text view weakly and stops itself once the screen is gone.
+    [NSTimer scheduledTimerWithTimeInterval:2.0 repeats:YES block:^(NSTimer *t) {
+        UITextView *v = wtv;
+        if (!v) { [t invalidate]; return; }
+        if (!v.window) return;                                  // pushed under something / off screen
+        NSString *text = ShelfLogText();
+        if ([text isEqualToString:v.text]) return;
+        CGFloat bottom = v.contentSize.height - v.bounds.size.height + v.adjustedContentInset.bottom;
+        BOOL atBottom = v.contentOffset.y >= bottom - 40;
+        CGPoint keep = v.contentOffset;
+        v.text = text;
+        if (atBottom) [v scrollRangeToVisible:NSMakeRange(text.length, 0)];
+        else [v setContentOffset:keep animated:NO];
+    }];
 }
 @end
