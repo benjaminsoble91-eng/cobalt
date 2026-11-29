@@ -54,6 +54,7 @@ for variant in "iphoneos-arm64 /var/jb" "iphoneos-arm "; do
   build gridsize   GridSize   com.mymculture.gridsize   1.0   Tweaks "$D" "Choose how many apps go in each Home Screen row. Icons resize to fit."
   build freefall   Freefall   com.mymculture.freefall   2.0   Tweaks "$D" "Gravity for your Home Screen: icons fall, tilt, bounce and fling. A recreation of the classic GraviBoard."
   build blacktroll BlackTroll com.mymculture.blacktroll 1.0   Tweaks "$D" "Gives TrollStore a black Home Screen icon. The face stays white."
+  build nosleep    NoSleep    com.mymculture.nosleep    1.0   Tweaks "$D" "Your screen never dims, times out or auto-locks. Lock screen included."
 done
 ls -la $OUT
 
