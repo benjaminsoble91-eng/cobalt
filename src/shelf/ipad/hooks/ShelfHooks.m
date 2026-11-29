@@ -77,15 +77,48 @@ static BOOL IsWatchBundle(id bundle) {
     return NO;
 }
 
-// We used to physically remove the Watch folder from installd's staging copy. That broke the
-// main app's code signature (its _CodeSignature seal covers Watch/, so iOS 15 then rejected the
-// whole install: "A signed resource has been added, modified, or deleted", MIInstallerErrorDomain
-// 13), and removing the placeholder tripped a second check (MIInstallerErrorDomain 85: "No
-// WatchKit 2.0 placeholder found"). WhatsApp hit both. Instead of touching the bundle, we now
-// leave it exactly as Apple signed it and neuter installd's Watch *validation* methods below
-// (IsWatchValidation), so installd skips the watch app without ever invalidating the seal.
+static NSString *BundlePath(id bundle) {
+    @try {
+        id url = [bundle respondsToSelector:@selector(bundleURL)] ? [bundle valueForKey:@"bundleURL"] : nil;
+        return [url isKindOfClass:NSURL.class] ? [url path] : nil;
+    } @catch (__unused id e) { return nil; }
+}
+
+// The real blocker (MIInstallerErrorDomain 92): iOS 15 finds the Watch app in
+// com.apple.WatchPlaceholder/WatchApp.app (and Watch/*.app) and rejects it because its Info.plist
+// has no WKWatchKitApp (or WKApplication) key set to true — newer apps dropped that key. installd
+// reads the plist as a file, so neutering validation methods can't help. We add the key back in
+// the staging copy so the check passes. This changes a file inside the signed bundle, which breaks
+// the code-signature seal — so _validateBundle (resource validation) is forced to pass too (see
+// HookInstalldClass). We only decrypt these apps, never launch them, so a broken seal is harmless.
+static void PatchWatchPlists(id bundle) {
+    NSString *p = BundlePath(bundle);
+    if (![p containsString:@"installd.staging"] || ![p hasSuffix:@".app"]) return;
+    static NSMutableSet *done; static dispatch_once_t o; dispatch_once(&o, ^{ done = [NSMutableSet set]; });
+    @synchronized (done) { if ([done containsObject:p]) return; [done addObject:p]; }
+    NSFileManager *fm = NSFileManager.defaultManager;
+    for (NSString *sub in @[ @"Watch", @"com.apple.WatchPlaceholder" ]) {
+        NSString *dir = [p stringByAppendingPathComponent:sub];
+        for (NSString *name in [fm contentsOfDirectoryAtPath:dir error:nil] ?: @[]) {
+            if (![name hasSuffix:@".app"]) continue;
+            NSString *plist = [[dir stringByAppendingPathComponent:name] stringByAppendingPathComponent:@"Info.plist"];
+            NSMutableDictionary *d = [NSMutableDictionary dictionaryWithContentsOfFile:plist];
+            if (!d) continue;
+            if ([d[@"WKWatchKitApp"] boolValue]) continue;   // already set
+            d[@"WKWatchKitApp"] = @YES;
+            if ([d writeToFile:plist atomically:YES]) HLog(@"patched WKWatchKitApp into %@/%@/Info.plist", sub, name);
+            else HLog(@"couldn't patch %@/%@/Info.plist", sub, name);
+        }
+    }
+}
+
+// We leave the main app exactly as Apple signed it, but the Watch placeholder's Info.plist gets
+// the WKWatchKitApp key added (PatchWatchPlists) so iOS 15 stops rejecting the Watch app; Watch
+// validation methods are neutered (IsWatchValidation) and resource validation is forced to pass
+// so the seal change from the patch doesn't fail the install.
 
 static BOOL Shelf_osCheck(id self, SEL _cmd, IMP orig, void *a, void *b, void *c, void *d) {
+    @try { PatchWatchPlists(self); } @catch (__unused id e) {}
     // The main app's OS check is forced YES (so an iOS-27 app installs on iOS 15). A real Apple
     // Watch bundle keeps its real answer, so installd marks it not-applicable and skips it rather
     // than trying to install a watchOS-10 app this device can't run.
@@ -129,6 +162,15 @@ static BOOL IsWatchValidation(NSString *sel) {
     NSString *s = sel.lowercaseString;
     if (![s containsString:@"watch"] || ![s hasSuffix:@"error:"]) return NO;
     return [s containsString:@"valid"] || [s containsString:@"verif"] || [s containsString:@"allowed"];
+}
+
+// installd's whole-bundle resource/signature validation. PatchWatchPlists edits the Watch app's
+// Info.plist in the staging copy, which breaks the main app's code-signature seal; this method is
+// what would then fail the install with MIInstallerErrorDomain 13 ("a signed resource has been
+// added, modified, or deleted"). Forcing it to pass lets the patched bundle install. We only
+// decrypt these apps, never run them, so skipping installd's resource seal check is harmless here.
+static BOOL IsResourceValidation(NSString *sel) {
+    return [sel.lowercaseString hasPrefix:@"_validatebundle:validatingresources:"];
 }
 
 static BOOL gInstalldHooked;
@@ -178,6 +220,23 @@ static void HookInstalldClass(Class cls) {
             });
             method_setImplementation(ms[i], imp);
             HLog(@"hooked (pass) %@ -%@", NSStringFromClass(cls), name);
+            __atomic_store_n(&gInstalldHooked, YES, __ATOMIC_RELEASE);
+        } else if (IsResourceValidation(name) && returnsBool) {
+            // Let installd do all its real work (staging, online auth, trust cache) by CALLING the
+            // original, and only override the *result* when it fails — that failure is the broken
+            // seal from PatchWatchPlists (error 13), which we want to ignore. This needs the exact
+            // 7-arg signature (self,_cmd + 7); if a future iOS has a different shape, skip it safely.
+            if (method_getNumberOfArguments(ms[i]) != 9) { HLog(@"skipped %@ -%@ (unexpected arg count)", NSStringFromClass(cls), name); continue; }
+            SEL sel = method_getName(ms[i]);
+            __block IMP orig = NULL;
+            IMP imp = imp_implementationWithBlock(^BOOL(id self, void *a1, void *a2, void *a3, void *a4, void *a5, void *a6, void *a7) {
+                BOOL r = ((BOOL (*)(id, SEL, void *, void *, void *, void *, void *, void *, void *))orig)(self, sel, a1, a2, a3, a4, a5, a6, a7);
+                if (!r) { static int rv = 0; if (rv++ < 20) HLog(@"resource validation failed, overriding to pass -%@", NSStringFromSelector(sel)); return YES; }
+                return r;
+            });
+            orig = method_getImplementation(ms[i]);
+            orig = method_setImplementation(ms[i], imp);
+            HLog(@"hooked %@ -%@ (override-on-fail)", NSStringFromClass(cls), name);
             __atomic_store_n(&gInstalldHooked, YES, __ATOMIC_RELEASE);
         }
     }
