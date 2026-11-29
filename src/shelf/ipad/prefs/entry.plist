@@ -1,0 +1,1 @@
+{ entry = { bundle = ShelfPrefs; cell = PSLinkCell; detail = ShelfRootListController; icon = icon.png; isController = 1; label = Shelf; }; }

@@ -1,0 +1,10 @@
+#!/var/jb/bin/sh
+mkdir -p /var/jb/var/mobile/Library/Shelf/work
+chown -R 501:501 /var/jb/var/mobile/Library/Shelf
+chmod 755 /var/jb/usr/libexec/shelfd /var/jb/usr/bin/shelfctl
+launchctl unload /var/jb/Library/LaunchDaemons/com.shelf.shelfd.plist 2>/dev/null
+launchctl load /var/jb/Library/LaunchDaemons/com.shelf.shelfd.plist
+# restart the store daemons so ShelfHooks gets injected
+killall -9 appstored itunesstored installd 2>/dev/null
+echo "Shelf installed. Open Settings > Shelf to connect your GitHub repo."
+exit 0

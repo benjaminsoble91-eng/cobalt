@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>platform-application</key><true/>
+	<key>com.apple.private.security.no-sandbox</key><true/>
+	<key>com.apple.private.security.no-container</key><true/>
+	<key>com.apple.private.skip-library-validation</key><true/>
+	<key>com.apple.itunesstored.private</key><true/>
+	<key>com.apple.appstored.private</key><true/>
+	<key>com.apple.private.accounts.allaccounts</key><true/>
+	<key>com.apple.accounts.appleaccount.fullaccess</key><true/>
+	<key>com.apple.accounts.itunesstore.fullaccess</key><true/>
+	<key>com.apple.private.coreservices.canmaplsdatabase</key><true/>
+	<key>com.apple.lsapplicationworkspace.rebuildappdatabases</key><true/>
+	<key>com.apple.private.uninstall.deletion</key><true/>
+	<key>com.apple.private.mobileinstall.allowedSPI</key>
+	<array><string>Lookup</string><string>UninstallForLaunchServices</string><string>InstallForLaunchServices</string></array>
+	<key>com.apple.private.security.storage.AppBundles</key><true/>
+	<key>com.apple.security.exception.files.absolute-path.read-write</key><array><string>/</string></array>
+	<key>com.apple.CommCenter.fine-grained</key><array><string>data-allowed-write</string></array>
+</dict>
+</plist>
