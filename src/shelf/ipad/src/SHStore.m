@@ -111,6 +111,6 @@ NSString *SHStoreFetch(NSString *adamId, NSString *bundleId, NSString *version, 
         }
     }
     if (err) *err = [NSError errorWithDomain:@"ShelfStore" code:3 userInfo:@{ NSLocalizedDescriptionKey:
-        @"App never finished installing. Check the iPad: is the App Store signed in, is the app free or already bought on this Apple ID, and is there enough storage?" }];
+        @"App never finished installing. If the iPad said it needs a newer iPadOS, the version hook didn't catch it (see View Log). Otherwise check: App Store signed in, app free or already bought, enough storage." }];
     return nil;
 }

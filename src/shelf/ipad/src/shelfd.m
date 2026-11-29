@@ -81,8 +81,15 @@ static NSString *Stock(NSString *adamId) {
 
     SetStatus(adamId, name, @"working", @"Downloading on the iPad");
     NSError *err = nil;
-    NSString *installed = SHStoreFetch(adamId, bundleId, latest, 45 * 60, &err);
-    if (!installed) return err.localizedDescription;
+    NSString *installed = SHStoreFetch(adamId, bundleId, latest, 20 * 60, &err);
+    if (!installed) {
+        // a failed install leaves a greyed-out placeholder icon that blocks the next try
+        if (!wasInstalled) SHUninstall(bundleId);
+        NSString *hooks = [NSString stringWithContentsOfFile:@"/var/tmp/shelfhooks.log" encoding:NSUTF8StringEncoding error:nil];
+        if (![hooks containsString:@"[installd"])
+            return @"Install was blocked and the version hook never loaded into installd. Reinstall Shelf, or reboot + rejailbreak, then retry.";
+        return err.localizedDescription;
+    }
 
     NSString *gotVersion = nil; SHInstalledPath(bundleId, &gotVersion);
     if (latest && gotVersion && ![gotVersion isEqualToString:latest])
