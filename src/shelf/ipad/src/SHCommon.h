@@ -6,7 +6,7 @@
 #define SH_LOG         SH_ROOT @"/shelfd.log"
 #define SH_WORK        SH_ROOT @"/work"
 #define SH_KICK_NOTIFY "com.shelf.shelfd.kick"
-#define SH_VERSION     @"1.4.1"
+#define SH_VERSION     @"1.4.2"
 
 void SHLog(NSString *fmt, ...) NS_FORMAT_FUNCTION(1, 2);
 
