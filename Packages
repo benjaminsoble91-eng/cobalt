@@ -1200,6 +1200,28 @@ Depiction: https://benjaminsoble91-eng.github.io/cobalt/depictions/com.mymcultur
 SileoDepiction: https://benjaminsoble91-eng.github.io/cobalt/depictions/native/com.mymculture.shelf.json
 Tag: role::enduser
 
+Package: com.mymculture.shelf
+Version: 1.8.3
+Architecture: iphoneos-arm64
+Maintainer: MYM Culture
+Depends: firmware (>= 15.0), mobilesubstrate, preferenceloader, zip
+Conflicts: com.shelf.shelfd
+Replaces: com.shelf.shelfd
+Provides: com.shelf.shelfd
+Filename: debs/com.mymculture.shelf_1.8.3_iphoneos-arm64.deb
+Size: 98660
+MD5sum: b781b67fc6723d69ca2cd1cbf4b49093
+SHA1: 127c1f99774e5e7d4a3c708f291e391202283dfe
+SHA256: 75e44df08f626c6eacb9d28c71cac33a40dd7b7ca512c1c408b213d00d0a5e46
+Section: Utilities
+Description: Your own decrypted App Store. This iPad downloads apps, decrypts them, and stocks a private GitHub repo that the Shelf app on your phone installs from.
+Author: MYM Culture
+Name: Shelf
+Icon: https://benjaminsoble91-eng.github.io/cobalt/assets/icon_com.mymculture.shelf.png
+Depiction: https://benjaminsoble91-eng.github.io/cobalt/depictions/com.mymculture.shelf.html
+SileoDepiction: https://benjaminsoble91-eng.github.io/cobalt/depictions/native/com.mymculture.shelf.json
+Tag: role::enduser
+
 Package: com.mymculture.nosleep
 Version: 1.0
 Architecture: iphoneos-arm

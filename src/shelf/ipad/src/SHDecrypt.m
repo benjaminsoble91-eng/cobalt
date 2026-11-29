@@ -198,8 +198,35 @@ static NSError *SHDecryptFile(NSString *srcPath, NSString *dstPath, BOOL *wasEnc
 
 #pragma mark - isolated decrypt (one child process per binary)
 
+#ifndef POSIX_SPAWN_START_SUSPENDED
+#define POSIX_SPAWN_START_SUSPENDED 0x0080
+#endif
+
+// Shelf installs the newest builds (the iOS 99 spoof), so these apps can't actually run on the
+// iPad, and FairPlay may never have loaded their keys, which leaves the decrypt waiting forever.
+// Starting the binary SUSPENDED makes the kernel exec it (FairPlay sets up its keys there) while
+// stopping before dyld, i.e. before the "needs a newer iOS" check or any app code. We kill it
+// right away. If the spawn is refused we just go on and try the decrypt anyway.
+static void PrimeFairPlay(const char *bin) {
+    posix_spawnattr_t at;
+    if (posix_spawnattr_init(&at) != 0) return;
+    posix_spawnattr_setflags(&at, POSIX_SPAWN_START_SUSPENDED);
+    char *args[] = { (char *)bin, NULL };
+    pid_t pid = 0;
+    int rc = posix_spawn(&pid, bin, NULL, &at, args, environ);
+    posix_spawnattr_destroy(&at);
+    if (rc != 0 || pid <= 0) return;
+    usleep(300000);                       // let exec finish setting up the encrypted mappings
+    kill(pid, SIGKILL);
+    for (int i = 0; i < 30; i++) {        // reap it, but never hang on it
+        if (waitpid(pid, NULL, WNOHANG) != 0) break;
+        usleep(100000);
+    }
+}
+
 int SHDecryptOneMain(const char *src, const char *dst) {
     @autoreleasepool {
+        PrimeFairPlay(src);
         BOOL enc = NO;
         NSError *e = SHDecryptFile(@(src), @(dst), &enc);
         if (e) { fprintf(stderr, "%s", e.localizedDescription.UTF8String ?: "decrypt failed"); return 1; }
