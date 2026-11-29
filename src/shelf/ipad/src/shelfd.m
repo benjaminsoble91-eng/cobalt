@@ -171,6 +171,30 @@ static void StartWatchdog(void) {
     dispatch_resume(t);
 }
 
+// Skip: Settings or `shelfctl skip` posts SH_SKIP_NOTIFY. Whatever shelfd is doing can be stuck
+// inside a blocking call, so rather than trying to interrupt it, note the app in SH_SKIP_FILE and
+// exit; launchd (KeepAlive) restarts shelfd, and ProcessQueue drops that app before touching it.
+static void ListenForSkip(void) {
+    int tok;
+    notify_register_dispatch(SH_SKIP_NOTIFY, &tok, dispatch_get_main_queue(), ^(int t) {
+        NSDictionary *c = [NSDictionary dictionaryWithContentsOfFile:SH_CURRENT];
+        NSString *aid = c[@"adamId"];
+        if (!aid.length) { SHLog(@"skip: nothing is being stocked right now"); return; }
+        [aid writeToFile:SH_SKIP_FILE atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        EndAttempt(); // a skip isn't a crash, don't count it toward the crash-loop guard
+        SHLog(@"skip: dropping %@, restarting shelfd", aid);
+        _exit(0);
+    });
+}
+
+static BOOL TakeSkip(NSString *adamId) {
+    NSString *s = [NSString stringWithContentsOfFile:SH_SKIP_FILE encoding:NSUTF8StringEncoding error:nil];
+    s = [s stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (![s isEqualToString:adamId]) return NO;
+    [NSFileManager.defaultManager removeItemAtPath:SH_SKIP_FILE error:nil];
+    return YES;
+}
+
 static void RaiseMemoryLimit(void) {
     int r = memorystatus_control(6 /* MEMORYSTATUS_CMD_SET_JETSAM_TASK_LIMIT */, getpid(), 2048, NULL, 0);
     if (r != 0) memorystatus_control(5 /* SET_JETSAM_HIGH_WATER_MARK */, getpid(), 2048, NULL, 0);
@@ -309,7 +333,9 @@ static void ProcessQueue(void) {
 
         SHLog(@"request %@", adamId);
         NSString *fail = nil;
-        if (BeginAttempt(adamId) > 2) {
+        if (TakeSkip(adamId)) {
+            SetStatus(adamId, nil, @"skipped", @"Skipped by you. Request it again to retry.");
+        } else if (BeginAttempt(adamId) > 2) {
             fail = @"shelfd crashed twice on this app (see the log above for why), skipped so the queue keeps moving. It'll be retried after the next Shelf update or reboot.";
         } else {
             @try { fail = Stock(adamId); }
@@ -397,6 +423,7 @@ int main(int argc, char **argv) {
         StartWatchdog();
         ReportLastDeath();
         UndoAttemptOnTerm();
+        ListenForSkip();
         gWake = dispatch_semaphore_create(0);
         int tok;
         notify_register_dispatch(SH_KICK_NOTIFY, &tok, dispatch_get_main_queue(), ^(int t) { dispatch_semaphore_signal(gWake); });

@@ -19,6 +19,7 @@ static void Usage(void) {
     puts("  shelfctl status           show the queue and recent results");
     puts("  shelfctl log [lines]      show the shelfd log");
     puts("  shelfctl kick             make shelfd check the queue right now");
+    puts("  shelfctl skip             drop the app being stocked and move on");
 }
 
 static int Setup(void) {
@@ -63,6 +64,13 @@ int main(int argc, char **argv) {
         NSString *cmd = @(argv[1]);
         if ([cmd isEqualToString:@"setup"]) return Setup();
         if ([cmd isEqualToString:@"kick"]) { notify_post(SH_KICK_NOTIFY); puts("kicked"); return 0; }
+        if ([cmd isEqualToString:@"skip"]) {
+            NSDictionary *c = [NSDictionary dictionaryWithContentsOfFile:SH_ROOT @"/current.plist"];
+            if (![c[@"adamId"] length]) { puts("nothing is being stocked right now"); return 1; }
+            notify_post(SH_SKIP_NOTIFY);
+            printf("skipping %s, shelfd will restart and move on\n", [c[@"adamId"] UTF8String]);
+            return 0;
+        }
         if ([cmd isEqualToString:@"log"]) {
             int lines = argc > 2 ? atoi(argv[2]) : 40;
             NSString *log = [NSString stringWithContentsOfFile:SH_LOG encoding:NSUTF8StringEncoding error:nil] ?: @"(no log yet)";
