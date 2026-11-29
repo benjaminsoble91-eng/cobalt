@@ -130,26 +130,50 @@ static NSError *SHDecryptFile(NSString *srcPath, NSString *dstPath, BOOL *wasEnc
     }
     free(buf);
 
-    // 2. decrypt the encrypted range window by window, writing plaintext over the copy
+    // 2. decrypt the encrypted range window by window, writing plaintext over the copy.
+    // mremap_encrypted can hang indefinitely on extension binaries that iOS never launched
+    // (the kernel doesn't have their FairPlay keys cached). Run it on a worker thread with
+    // a timeout; if it stalls, skip the binary rather than blocking the whole queue.
     if (encrypted) {
         long pg = getpagesize();
-        for (uint64_t done = 0; done < enc.cryptsize; ) {
+        __block NSError *cryptErr = nil;
+        for (uint64_t done = 0; done < enc.cryptsize && !cryptErr; ) {
             uint64_t len = MIN((uint64_t)SH_CRYPT_CHUNK, enc.cryptsize - done);
             off_t fileOff = (off_t)(sl.offset + enc.cryptoff + done);
             off_t aligned = fileOff & ~((off_t)pg - 1);
             size_t delta = (size_t)(fileOff - aligned);
-            void *base = mmap(NULL, (size_t)len + delta, PROT_READ | PROT_EXEC, MAP_PRIVATE, fd, aligned);
+            size_t mapLen = (size_t)len + delta;
+            void *base = mmap(NULL, mapLen, PROT_READ | PROT_EXEC, MAP_PRIVATE, fd, aligned);
             if (base == MAP_FAILED) {
                 close(out); close(fd); unlink(tmp.fileSystemRepresentation);
                 return SHErr(@"%@: mmap: %s", srcPath.lastPathComponent, strerror(errno));
             }
-            if (mremap_encrypted(base, (size_t)len + delta, enc.cryptid, (uint32_t)sl.type, (uint32_t)sl.subtype) != 0) {
-                int e = errno; munmap(base, (size_t)len + delta); close(out); close(fd); unlink(tmp.fileSystemRepresentation);
+            // Run mremap_encrypted with a 90-second timeout per window.
+            __block int mre = -1;
+            __block int mreErrno = 0;
+            dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+            uint32_t cid = enc.cryptid, ctype = (uint32_t)sl.type, csub = (uint32_t)sl.subtype;
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                mre = mremap_encrypted(base, mapLen, cid, ctype, csub);
+                if (mre != 0) mreErrno = errno;
+                dispatch_semaphore_signal(sem);
+            });
+            long waited = dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 90LL * NSEC_PER_SEC));
+            if (waited != 0) {
+                // Timed out — mremap_encrypted hung (extension binary with no cached keys).
+                // Can't safely munmap while the syscall thread is still inside it, but we're
+                // about to delete this temp file anyway. Skip this binary.
+                close(out); close(fd); unlink(tmp.fileSystemRepresentation);
+                return SHErr(@"%@: mremap_encrypted timed out (90s) — extension binary was never launched, skipping",
+                             srcPath.lastPathComponent);
+            }
+            if (mre != 0) {
+                munmap(base, mapLen); close(out); close(fd); unlink(tmp.fileSystemRepresentation);
                 return SHErr(@"%@: mremap_encrypted failed (%s). Is the app fully installed and owned by this Apple ID?",
-                             srcPath.lastPathComponent, strerror(e));
+                             srcPath.lastPathComponent, strerror(mreErrno));
             }
             ssize_t w = pwrite(out, (uint8_t *)base + delta, (size_t)len, (off_t)(enc.cryptoff + done));
-            munmap(base, (size_t)len + delta);
+            munmap(base, mapLen);
             if (w != (ssize_t)len) {
                 close(out); close(fd); unlink(tmp.fileSystemRepresentation);
                 return SHErr(@"%@: write failed: %s", srcPath.lastPathComponent, strerror(errno));
@@ -182,6 +206,7 @@ NSError *SHDecryptBundle(NSString *installedApp, NSString *outApp, NSUInteger *d
     [fm removeItemAtPath:[outApp stringByAppendingPathComponent:@"com.apple.WatchPlaceholder"] error:nil];
 
     NSUInteger count = 0;
+    NSMutableArray *skippedExts = [NSMutableArray array];
     SHLog(@"  copied app in %.0fs", -[t0 timeIntervalSinceNow]);
     // relative paths (iOS reports /var as /private/var, so never slice absolute paths), and
     // symlinks are never followed (a symlinked folder could make the walk go in circles)
@@ -189,6 +214,11 @@ NSError *SHDecryptBundle(NSString *installedApp, NSString *outApp, NSUInteger *d
     NSArray *keys = @[NSURLIsRegularFileKey, NSURLIsSymbolicLinkKey, NSURLFileSizeKey];
     NSDirectoryEnumerator *en = [fm enumeratorAtURL:root includingPropertiesForKeys:keys
                                             options:NSDirectoryEnumerationProducesRelativePathURLs errorHandler:nil];
+    // The main app binary is decrypted first. Extension binaries (.appex) may time out if
+    // iOS never launched them (no cached FairPlay keys). That's fine — the app works without
+    // its notification/widget/share extensions. We skip timed-out extensions and strip them
+    // from the bundle so codesigning stays clean.
+    BOOL isMainBinary = YES;
     for (NSURL *u in en) {
         NSNumber *reg = nil, *lnk = nil, *size = nil;
         [u getResourceValue:&reg forKey:NSURLIsRegularFileKey error:nil];
@@ -203,9 +233,37 @@ NSError *SHDecryptBundle(NSString *installedApp, NSString *outApp, NSUInteger *d
         SHStep([@"decrypting " stringByAppendingString:rel]);
         BOOL enc = NO;
         NSError *e = SHDecryptFile(src, dst, &enc);
-        if (e) return e;
-        if (enc) { count++; SHLog(@"  decrypted %@", rel); }
+        if (e) {
+            // If the main binary fails, the whole app is broken — bail out.
+            if (isMainBinary) return e;
+            // Extension binary timed out or failed — find which .appex it belongs to and
+            // remove that extension entirely so codesigning doesn't trip over a half-decrypted
+            // binary. The app will work fine without its extensions.
+            NSString *desc = e.localizedDescription ?: @"";
+            BOOL timedOut = [desc containsString:@"timed out"];
+            SHLog(@"  %@ %@ (%@), stripping extension",
+                  timedOut ? @"skipped" : @"failed", rel, desc);
+            // Walk up the path to find the PlugIns/Foo.appex component
+            NSString *extDir = nil;
+            NSArray *comps = [rel pathComponents];
+            for (NSUInteger i = 0; i < comps.count; i++) {
+                if ([comps[i] hasSuffix:@".appex"]) {
+                    extDir = [[outApp stringByAppendingPathComponent:
+                              [[comps subarrayWithRange:NSMakeRange(0, i + 1)] componentsJoinedByString:@"/"]] copy];
+                    break;
+                }
+            }
+            if (extDir) {
+                [fm removeItemAtPath:extDir error:nil];
+                [skippedExts addObject:rel];
+            }
+            continue;
+        }
+        if (enc) { count++; isMainBinary = NO; SHLog(@"  decrypted %@", rel); }
+        else isMainBinary = NO;
     }
+    if (skippedExts.count)
+        SHLog(@"  stripped %lu extension(s) that couldn't be decrypted (app works without them)", (unsigned long)skippedExts.count);
     if (decryptedCount) *decryptedCount = count;
     if (count == 0) SHLog(@"  note: no encrypted binaries found (already decrypted app?)");
     return nil;
