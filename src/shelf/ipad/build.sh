@@ -9,6 +9,7 @@ COMMON="src/SHCommon.m"
 $CC -framework Foundation -framework MobileCoreServices $COMMON src/SHDecrypt.m src/SHStore.m src/shelfd.m -o $OUT/shelfd
 $CC -framework Foundation $COMMON src/shelfctl.m -o $OUT/shelfctl
 $CC -dynamiclib -framework Foundation -install_name /var/jb/Library/MobileSubstrate/DynamicLibraries/ShelfHooks.dylib hooks/ShelfHooks.m -o $OUT/ShelfHooks.dylib
+$CC -dynamiclib -framework Foundation -framework UIKit -install_name /var/jb/Library/MobileSubstrate/DynamicLibraries/ShelfConfirm.dylib hooks/ShelfConfirm.m -o $OUT/ShelfConfirm.dylib
 # Settings pane (PreferenceLoader bundle)
 PB=$OUT/ShelfPrefs.bundle; mkdir -p $PB
 $CC -bundle -I${THEOS:-/home/claude/theos}/vendor/include -F$SDK/System/Library/PrivateFrameworks -framework Preferences -framework UIKit -framework Foundation \
@@ -18,6 +19,7 @@ $LDID -S $PB/ShelfPrefs
 $LDID -Ssrc/entitlements.plist $OUT/shelfd
 $LDID -Ssrc/entitlements.plist $OUT/shelfctl
 $LDID -S $OUT/ShelfHooks.dylib
+$LDID -S $OUT/ShelfConfirm.dylib
 # rootless layout: everything lives under /var/jb
 R=$OUT/root; J=$R/var/jb
 mkdir -p $J/Library/PreferenceBundles $J/Library/PreferenceLoader/Preferences
@@ -28,6 +30,7 @@ cp layout/DEBIAN/* $R/DEBIAN/
 cp layout/Library/LaunchDaemons/com.shelf.shelfd.plist $J/Library/LaunchDaemons/
 cp $OUT/shelfd $J/usr/libexec/; cp $OUT/shelfctl $J/usr/bin/
 cp $OUT/ShelfHooks.dylib hooks/ShelfHooks.plist $J/Library/MobileSubstrate/DynamicLibraries/
+cp $OUT/ShelfConfirm.dylib hooks/ShelfConfirm.plist $J/Library/MobileSubstrate/DynamicLibraries/
 [ -f icon.png ] && cp icon.png $J/usr/share/shelf/icon.png || sed -i '/^Icon:/d' $R/DEBIAN/control
 VER=$(grep '^Version:' $R/DEBIAN/control | cut -d' ' -f2)
 SIZE=$(du -sk $J | cut -f1); echo "Installed-Size: $SIZE" >> $R/DEBIAN/control
