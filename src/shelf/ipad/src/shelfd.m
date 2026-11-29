@@ -179,6 +179,24 @@ static void ProcessQueue(void) {
     }
 }
 
+// After an update (or reboot), give everything that failed another go: fixes often land in
+// a new version, and apps already installed on the iPad skip straight to decrypting.
+static void RequeueFailed(void) {
+    NSMutableSet *queued = [NSMutableSet set];
+    for (NSDictionary *f in [gGH listDir:@"queue"]) [queued addObject:[f[@"name"] stringByDeletingPathExtension]];
+    NSUInteger n = 0;
+    for (NSDictionary *f in [gGH listDir:@"status"]) {
+        NSData *d = [gGH getFile:f[@"path"] sha:NULL];
+        NSDictionary *st = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+        NSString *aid = [st[@"adamId"] description];
+        if (![st[@"state"] isEqualToString:@"failed"] || !aid.length || [queued containsObject:aid]) continue;
+        if ([gGH putFile:[NSString stringWithFormat:@"queue/%@.json", aid]
+                    data:SHJSON(@{ @"adamId": aid, @"requestedAt": SHNowISO(), @"from": @"auto-retry", @"name": st[@"name"] ?: @"" })
+                 message:[NSString stringWithFormat:@"retry %@", [st[@"name"] length] ? st[@"name"] : aid]]) n++;
+    }
+    if (n) SHLog(@"re-queued %lu failed app(s) from before", (unsigned long)n);
+}
+
 static void CheckUpdates(void) {
     if (!gCfg.autoUpdate) return;
     if (gLastUpdateCheck && [[NSDate date] timeIntervalSinceDate:gLastUpdateCheck] < 12 * 3600) return;
@@ -220,6 +238,8 @@ int main(int argc, char **argv) {
                 if (access) {
                     SHLog(@"GitHub: %@", access.localizedDescription);
                 } else {
+                    static BOOL retried = NO;
+                    if (!retried) { retried = YES; RequeueFailed(); }
                     ProcessQueue();
                     CheckUpdates();
                 }
