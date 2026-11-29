@@ -211,13 +211,14 @@ static void HookInstalldClass(Class cls) {
             // Watch/ folder these getters come back nil with a "no such file" (ENOENT) error that
             // callers treat as "no watch app", so we now hand back exactly that.
             //
-            // We also call the original first (if its args fit) and log what it really returned,
-            // so if installd still objects, the Shelf log shows what it expected.
+            // (1.7.4 also called the real method first to log its answer. That diagnostic held the
+            // callee's autoreleased NSError in a __strong local and over-released it, crashing
+            // installd in objc_autoreleasePoolPop; it could also let discovery cache the watch app
+            // on the bundle. It's gone: the stub never calls the original.)
             SEL sel = method_getName(ms[i]);
             unsigned nargs = method_getNumberOfArguments(ms[i]);      // self, _cmd + method args
             BOOL hasErrOut = [name hasSuffix:@"error:"] || [name hasSuffix:@"Error:"];
             unsigned errIdx = hasErrOut ? nargs - 3 : 0;               // 0-based index among method args
-            BOOL canCallOrig = ArgsFitForwarder(ms[i]);
             IMP imp;
             if (returnsBool) {
                 imp = imp_implementationWithBlock(^BOOL(__unused id self) {
@@ -225,29 +226,14 @@ static void HookInstalldClass(Class cls) {
                     return NO;
                 });
             } else if (types && types[0] == '@') {
-                __block IMP origImp = method_getImplementation(ms[i]);
-                imp = imp_implementationWithBlock(^id(id self, void *a, void *b, void *c, void *d) {
+                imp = imp_implementationWithBlock(^id(__unused id self, void *a, void *b, void *c, void *d) {
                     static int wn = 0;
-                    BOOL log = (wn++ < 20);
                     void *args[4] = { a, b, c, d };
-                    if (log && canCallOrig && origImp) {
-                        // what would installd have gotten? (diagnostic only; result discarded)
-                        @try {
-                            NSError *oe = nil;
-                            void *oargs[4] = { a, b, c, d };
-                            if (hasErrOut && errIdx < 4) oargs[errIdx] = (void *)&oe;
-                            id r = ((id (*)(id, SEL, void *, void *, void *, void *))origImp)(self, sel, oargs[0], oargs[1], oargs[2], oargs[3]);
-                            HLog(@"watch-nuller: real -%@ = %@ err=%@ %ld", NSStringFromSelector(sel),
-                                 r ? NSStringFromClass([r class]) : @"nil", oe.domain ?: @"-", (long)oe.code);
-                        } @catch (NSException *e) {
-                            HLog(@"watch-nuller: real -%@ threw %@", NSStringFromSelector(sel), e.name);
-                        }
-                    }
                     if (hasErrOut && errIdx < 4 && args[errIdx]) {
                         *(NSError * __autoreleasing *)args[errIdx] =
                             [NSError errorWithDomain:NSPOSIXErrorDomain code:ENOENT userInfo:nil];
                     }
-                    if (log) HLog(@"watch-nuller -> nil%@ -%@", hasErrOut ? @" + ENOENT" : @"", NSStringFromSelector(sel));
+                    if (wn++ < 20) HLog(@"watch-nuller -> nil%@ -%@", hasErrOut ? @" + ENOENT" : @"", NSStringFromSelector(sel));
                     return nil;
                 });
             } else {
