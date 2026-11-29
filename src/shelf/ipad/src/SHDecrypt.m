@@ -10,6 +10,11 @@
 #include <fcntl.h>
 #include <libkern/OSByteOrder.h>
 #include <stddef.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <signal.h>
+#include <mach-o/dyld.h>
+extern char **environ;
 
 // Exported by libsystem_kernel; declared here because it isn't in the public headers.
 extern int mremap_encrypted(void *addr, size_t len, uint32_t cryptid, uint32_t cputype, uint32_t cpusubtype);
@@ -191,6 +196,93 @@ static NSError *SHDecryptFile(NSString *srcPath, NSString *dstPath, BOOL *wasEnc
     return nil;
 }
 
+#pragma mark - isolated decrypt (one child process per binary)
+
+int SHDecryptOneMain(const char *src, const char *dst) {
+    @autoreleasepool {
+        BOOL enc = NO;
+        NSError *e = SHDecryptFile(@(src), @(dst), &enc);
+        if (e) { fprintf(stderr, "%s", e.localizedDescription.UTF8String ?: "decrypt failed"); return 1; }
+        return enc ? 0 : 10;
+    }
+}
+
+// Helpers we SIGKILLed but couldn't reap yet (stuck in a FairPlay page fault, the kernel lets
+// them go eventually). Reaped opportunistically so they don't pile up as zombies.
+static NSMutableArray<NSNumber *> *gStrayHelpers;
+static void ReapStrayHelpers(void) {
+    for (NSNumber *n in [gStrayHelpers copy])
+        if (waitpid(n.intValue, NULL, WNOHANG) != 0) [gStrayHelpers removeObject:n];
+}
+
+// Why a child process: mremap_encrypted only attaches FairPlay's decrypting pager; the actual
+// decryption happens on page faults when the mapped pages are read (the pwrite after it). For an
+// extension iOS has never launched, FairPlay never supplies the keys and that fault blocks forever
+// in the kernel. A timeout around the syscall can't catch it, and a thread stuck in the fault can
+// hold VM locks the next mmap needs. In a child, a hang costs only the child: we SIGKILL it,
+// report "timed out", and SHDecryptBundle strips that extension and carries on.
+static NSError *SHDecryptFileIsolated(NSString *src, NSString *dst, BOOL *wasEncrypted, int timeoutSec) {
+    *wasEncrypted = NO;
+    if (!gStrayHelpers) gStrayHelpers = [NSMutableArray array];
+    ReapStrayHelpers();
+
+    char exe[PATH_MAX]; uint32_t exeLen = sizeof exe;
+    if (_NSGetExecutablePath(exe, &exeLen) != 0) return SHDecryptFile(src, dst, wasEncrypted);
+    int fds[2];
+    if (pipe(fds) != 0) return SHDecryptFile(src, dst, wasEncrypted);
+
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_adddup2(&fa, fds[1], STDERR_FILENO);
+    posix_spawn_file_actions_addclose(&fa, fds[0]);
+    posix_spawn_file_actions_addclose(&fa, fds[1]);
+    char *args[] = { exe, (char *)"--decrypt-one",
+                     (char *)src.fileSystemRepresentation, (char *)dst.fileSystemRepresentation, NULL };
+    pid_t pid = 0;
+    int rc = posix_spawn(&pid, exe, &fa, NULL, args, environ);
+    posix_spawn_file_actions_destroy(&fa);
+    close(fds[1]);
+    if (rc != 0) { close(fds[0]); return SHErr(@"%@: couldn't start the decrypt helper: %s", src.lastPathComponent, strerror(rc)); }
+
+    fcntl(fds[0], F_SETFL, O_NONBLOCK);
+    NSMutableData *errOut = [NSMutableData data];
+    char b[512]; ssize_t r;
+    int status = 0;
+    BOOL exited = NO;
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:timeoutSec];
+    for (;;) {
+        while ((r = read(fds[0], b, sizeof b)) > 0) [errOut appendBytes:b length:(NSUInteger)r];
+        pid_t w = waitpid(pid, &status, WNOHANG);
+        if (w == pid) { exited = YES; break; }
+        if (w < 0 && errno != EINTR) break;
+        if (deadline.timeIntervalSinceNow <= 0) {
+            kill(pid, SIGKILL);
+            BOOL reaped = NO;
+            for (int i = 0; i < 20 && !reaped; i++) {          // give it ~2 s, never block on it
+                if (waitpid(pid, &status, WNOHANG) == pid) reaped = YES; else usleep(100000);
+            }
+            if (!reaped) [gStrayHelpers addObject:@(pid)];
+            close(fds[0]);
+            unlink([dst stringByAppendingString:@".shelf-tmp"].fileSystemRepresentation);
+            return SHErr(@"%@: decrypt timed out after %ds (FairPlay never released this binary's keys, usually an extension iOS hasn't launched)",
+                         src.lastPathComponent, timeoutSec);
+        }
+        usleep(200000);
+    }
+    while ((r = read(fds[0], b, sizeof b)) > 0) [errOut appendBytes:b length:(NSUInteger)r];
+    close(fds[0]);
+    if (!exited) return SHErr(@"%@: lost track of the decrypt helper: %s", src.lastPathComponent, strerror(errno));
+    if (WIFSIGNALED(status)) {
+        unlink([dst stringByAppendingString:@".shelf-tmp"].fileSystemRepresentation);
+        return SHErr(@"%@: decrypt helper was killed (signal %d)", src.lastPathComponent, WTERMSIG(status));
+    }
+    int code = WEXITSTATUS(status);
+    if (code == 0) { *wasEncrypted = YES; return nil; }
+    if (code == 10) return nil;
+    NSString *msg = [[NSString alloc] initWithData:errOut encoding:NSUTF8StringEncoding];
+    return SHErr(@"%@", msg.length ? msg : [NSString stringWithFormat:@"%@: decrypt helper failed (exit %d)", src.lastPathComponent, code]);
+}
+
 NSError *SHDecryptBundle(NSString *installedApp, NSString *outApp, NSUInteger *decryptedCount) {
     NSFileManager *fm = NSFileManager.defaultManager;
     [fm removeItemAtPath:outApp error:nil];
@@ -232,7 +324,10 @@ NSError *SHDecryptBundle(NSString *installedApp, NSString *outApp, NSUInteger *d
         NSString *src = [installedApp stringByAppendingPathComponent:rel];
         SHStep([@"decrypting " stringByAppendingString:rel]);
         BOOL enc = NO;
-        NSError *e = SHDecryptFile(src, dst, &enc);
+        // Extensions get 2 minutes (a FairPlay hang there is common and they're optional); the
+        // main binary and frameworks get 15 (they don't hang, but can be big).
+        int limit = [rel containsString:@".appex/"] ? 120 : 900;
+        NSError *e = SHDecryptFileIsolated(src, dst, &enc, limit);
         if (e) {
             // If the main binary fails, the whole app is broken — bail out.
             if (isMainBinary) return e;

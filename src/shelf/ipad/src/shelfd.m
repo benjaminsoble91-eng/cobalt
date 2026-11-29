@@ -430,6 +430,12 @@ static void CheckUpdates(void) {
 }
 
 int main(int argc, char **argv) {
+    // Decrypt-helper mode (spawned by SHDecryptBundle, one binary per process). Must come before
+    // anything below: the daemon path wipes SH_WORK, which is where the helper writes.
+    if (argc == 4 && strcmp(argv[1], "--decrypt-one") == 0) {
+        setiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_PROCESS, IOPOL_IMPORTANT);
+        return SHDecryptOneMain(argv[2], argv[3]);
+    }
     @autoreleasepool {
         // a crash or jetsam kill mid-app leaves its work dir (a full copy of the app) behind
         [NSFileManager.defaultManager removeItemAtPath:SH_WORK error:nil];
