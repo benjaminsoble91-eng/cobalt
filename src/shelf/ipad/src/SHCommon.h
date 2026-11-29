@@ -5,10 +5,10 @@
 #define SH_CONFIG      SH_ROOT @"/config.plist"
 #define SH_LOG         SH_ROOT @"/shelfd.log"
 #define SH_WORK        SH_ROOT @"/work"
-#define SH_KICK_NOTIFY "com.shelf.shelfd.kick"
-#define SH_SKIP_NOTIFY "com.shelf.shelfd.skip"
+#define SH_KICK_NOTIFY "com.mymculture.shelf.kick"
+#define SH_SKIP_NOTIFY "com.mymculture.shelf.skip"
 #define SH_SKIP_FILE   SH_ROOT @"/skip"
-#define SH_VERSION     @"1.7.2"
+#define SH_VERSION     @"1.7.3"
 
 void SHLog(NSString *fmt, ...) NS_FORMAT_FUNCTION(1, 2);
 

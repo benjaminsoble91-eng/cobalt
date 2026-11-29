@@ -29,12 +29,14 @@ static BOOL AutoConfirmEnabled(void) {
     return v ? [v boolValue] : YES;
 }
 
-// Never auto-tap a prompt that could delete data, change security settings, or ask to authenticate.
+// Never auto-tap a prompt that could delete data, change security settings, ask to authenticate,
+// or spend money. (Purchases are sent with price=0, but a buy/pay prompt must still never be tapped.)
 static BOOL LooksDangerous(NSString *text) {
     NSString *t = text.lowercaseString ?: @"";
     for (NSString *bad in @[ @"delete", @"remove", @"erase", @"trust", @"passcode", @"sign in",
                              @"sign-in", @"password", @"terms", @"restrict", @"turn off", @"reset",
-                             @"allow", @"permission", @"subscribe", @"subscription" ])
+                             @"allow", @"permission", @"subscribe", @"subscription",
+                             @"buy", @"purchase", @"pay", @"price", @"$", @"€", @"£" ])
         if ([t containsString:bad]) return YES;
     return NO;
 }

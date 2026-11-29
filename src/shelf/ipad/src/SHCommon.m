@@ -313,13 +313,21 @@ NSData *SHJSON(id obj) {
     return [NSJSONSerialization dataWithJSONObject:obj options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys error:nil];
 }
 
-int SHRun(NSArray<NSString *> *argv, NSString *cwd, NSString **output) {
-    NSString *script = nil;
-    NSMutableArray *quoted = [NSMutableArray array];
-    for (NSString *a in argv) [quoted addObject:[NSString stringWithFormat:@"'%@'", [a stringByReplacingOccurrencesOfString:@"'" withString:@"'\\''"]]];
-    script = [NSString stringWithFormat:@"cd '%@' && %@ 2>&1", cwd ?: @"/", [quoted componentsJoinedByString:@" "]];
+// Single-quote a string for /bin/sh: wrap in '…' and turn every ' into '\'' so nothing inside
+// (spaces, $, `, ;, quotes) is ever interpreted by the shell.
+static NSString *SHShellQuote(NSString *s) {
+    return [NSString stringWithFormat:@"'%@'", [(s ?: @"") stringByReplacingOccurrencesOfString:@"'" withString:@"'\\''"]];
+}
 
-    int fds[2]; pipe(fds);
+int SHRun(NSArray<NSString *> *argv, NSString *cwd, NSString **output) {
+    if (output) *output = @"";
+    NSMutableArray *quoted = [NSMutableArray array];
+    for (NSString *a in argv) [quoted addObject:SHShellQuote(a)];
+    // cwd is quoted the same way as the args (it used to be dropped in raw between '…')
+    NSString *script = [NSString stringWithFormat:@"cd %@ && %@ 2>&1", SHShellQuote(cwd ?: @"/"), [quoted componentsJoinedByString:@" "]];
+
+    int fds[2];
+    if (pipe(fds) != 0) return -1;
     posix_spawn_file_actions_t fa; posix_spawn_file_actions_init(&fa);
     posix_spawn_file_actions_adddup2(&fa, fds[1], STDOUT_FILENO);
     posix_spawn_file_actions_addclose(&fa, fds[0]);

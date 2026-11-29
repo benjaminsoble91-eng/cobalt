@@ -1,5 +1,8 @@
 #!/var/jb/bin/sh
+# Shelf prerm. Args: remove | upgrade <new-version> | deconfigure ...
 # dpkg's PATH isn't guaranteed to include the rootless prefix (launchctl/killall live there)
 export PATH=/var/jb/usr/bin:/var/jb/bin:/var/jb/usr/sbin:/var/jb/sbin:$PATH
-launchctl unload /var/jb/Library/LaunchDaemons/com.shelf.shelfd.plist 2>/dev/null
+
+# stop shelfd before its files are replaced or removed (postinst restarts it on upgrade)
+launchctl unload /var/jb/Library/LaunchDaemons/com.mymculture.shelfd.plist 2>/dev/null
 exit 0

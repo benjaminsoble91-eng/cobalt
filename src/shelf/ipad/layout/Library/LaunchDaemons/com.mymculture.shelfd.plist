@@ -2,7 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<key>Label</key><string>com.shelf.shelfd</string>
+	<key>Label</key><string>com.mymculture.shelfd</string>
 	<key>ProgramArguments</key><array><string>/var/jb/usr/libexec/shelfd</string></array>
 	<key>UserName</key><string>mobile</string>
 	<key>RunAtLoad</key><true/>
@@ -14,7 +14,7 @@
 		<key>JetsamPriority</key><integer>10</integer>
 		<key>JetsamMemoryLimit</key><integer>2048</integer>
 	</dict>
-	<key>StandardErrorPath</key><string>/dev/null</string>
+	<key>StandardErrorPath</key><string>/var/jb/var/mobile/Library/Shelf/shelfd.err</string>
 	<key>EnvironmentVariables</key><dict><key>PATH</key><string>/var/jb/usr/bin:/var/jb/bin:/usr/bin:/bin</string></dict>
 </dict>
 </plist>
