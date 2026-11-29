@@ -264,9 +264,10 @@ static NSString *Stock(NSString *adamId) {
     [NSFileManager.defaultManager removeItemAtPath:work error:nil];
     NSString *outApp = [[work stringByAppendingPathComponent:@"Payload"] stringByAppendingPathComponent:installed.lastPathComponent];
     NSUInteger n = 0;
+    NSDate *tDec = [NSDate date];
     err = SHDecryptBundle(installed, outApp, &n);
     if (err) return [@"Decrypt failed: " stringByAppendingString:err.localizedDescription];
-    SHLog(@"[%@] decrypted %lu binaries", name, (unsigned long)n);
+    SHLog(@"[%@] decrypted %lu binaries in %.0fs", name, (unsigned long)n, -[tDec timeIntervalSinceNow]);
 
     NSString *safe = [[bundleId componentsSeparatedByCharactersInSet:[[NSCharacterSet alphanumericCharacterSet] invertedSet]] componentsJoinedByString:@"_"];
     // version strings are app-supplied: a '/' would turn the name into a path, other odd chars
@@ -278,17 +279,26 @@ static NSString *Stock(NSString *adamId) {
     NSString *ipa = [work stringByAppendingPathComponent:ipaName];
     NSString *out = nil;
     SHStep(@"zipping the IPA");
-    int rc = SHRun(@[ @"zip", @"-qry", ipaName, @"Payload" ], work, &out);
+    // -1: fastest deflate level. zip's default (-6) spent minutes on the A9X squeezing big apps for
+    // a few % smaller IPAs. -n: store files that are already compressed (images, asset catalogs,
+    // media, archives) instead of deflating them again for nothing.
+    NSDate *tZip = [NSDate date];
+    int rc = SHRun(@[ @"zip", @"-qry1", @"-n", @".png:.jpg:.jpeg:.gif:.webp:.heic:.car:.mp3:.m4a:.aac:.mp4:.mov:.m4v:.zip:.gz:.ipa:.otf:.ttf",
+                      ipaName, @"Payload" ], work, &out);
     if (rc != 0) return [NSString stringWithFormat:@"zip failed (%d): %@", rc, out];
     unsigned long long ipaSize = [[NSFileManager.defaultManager attributesOfItemAtPath:ipa error:nil] fileSize];
+    SHLog(@"[%@] zipped %.0f MB in %.0fs", name, ipaSize / 1e6, -[tZip timeIntervalSinceNow]);
     if (ipaSize > 2000ULL * 1000 * 1000) return @"IPA is over GitHub's 2 GB per-file limit";
 
     SetStatus(adamId, name, @"working", [NSString stringWithFormat:@"Uploading (%.0f MB)", ipaSize / 1e6]);
     NSDictionary *rel = [gGH releaseForTag:[@"app-" stringByAppendingString:adamId] create:YES title:name];
     if (!rel) return @"Couldn't create the GitHub release (token needs Contents: read & write)";
     SHStep(@"uploading to GitHub");
+    NSDate *tUp = [NSDate date];
     NSDictionary *asset = [gGH uploadAsset:ipa name:ipaName toRelease:rel];
     if (!asset) return @"Upload to GitHub failed";
+    NSTimeInterval up = -[tUp timeIntervalSinceNow];
+    SHLog(@"[%@] uploaded in %.0fs (%.1f MB/s)", name, up, up > 0 ? ipaSize / 1e6 / up : 0);
 
     // Catalog entry: all the App Store page bits the phone needs, no extra API calls.
     cat = LoadCatalog();
