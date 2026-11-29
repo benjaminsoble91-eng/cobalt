@@ -150,6 +150,22 @@ static NSMutableDictionary *ReadRaw(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [self refreshStatus]; });
 }
 
+- (void)skipCurrent {
+    NSDictionary *c = [NSDictionary dictionaryWithContentsOfFile:SH_ROOT @"/current.plist"];
+    NSString *aid = c[@"adamId"];
+    if (!aid.length) { [self alert:@"Nothing to Skip" message:@"Shelf isn't stocking an app right now."]; return; }
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Skip This App?"
+        message:[NSString stringWithFormat:@"Shelf will drop app %@ and move on to the next one in the queue. You can request it again later.", aid]
+        preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Skip" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x) {
+        notify_post(SH_SKIP_NOTIFY);
+        [self setStatus:@"Skipping…"];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [self refreshStatus]; });
+    }]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+
 - (void)showLog {
     NSString *log = [NSString stringWithContentsOfFile:SH_LOG encoding:NSUTF8StringEncoding error:nil] ?: @"(no log yet: shelfd hasn't written anything)";
     NSString *hooks = [NSString stringWithContentsOfFile:@"/var/tmp/shelfhooks.log" encoding:NSUTF8StringEncoding error:nil];

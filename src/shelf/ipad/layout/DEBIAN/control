@@ -1,6 +1,6 @@
 Package: com.mymculture.shelf
 Name: Shelf
-Version: 1.6
+Version: 1.6.1
 Architecture: iphoneos-arm64
 Description: Your own decrypted App Store. This iPad downloads apps, decrypts them, and stocks a private GitHub repo that the Shelf app on your phone installs from.
 Maintainer: MYM Culture

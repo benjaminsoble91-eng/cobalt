@@ -242,7 +242,7 @@ static BOOL KCWrite(NSString *v) {
                     if (!s.adamId.length) s.adamId = fileId;   // status/<adamId>.json
                     if (!s.adamId.length) { dispatch_group_leave(g2); return; }
                     NSString *state = S(sj[@"state"]);
-                    s.state = [state isEqualToString:@"ready"] ? SFRequestReady : [state isEqualToString:@"failed"] ? SFRequestFailed : SFRequestWorking;
+                    s.state = [state isEqualToString:@"ready"] ? SFRequestReady : ([state isEqualToString:@"failed"] || [state isEqualToString:@"skipped"]) ? SFRequestFailed : SFRequestWorking;
                     st[s.adamId] = s;   // callbacks all run on main
                 }
                 dispatch_group_leave(g2);
