@@ -89,25 +89,35 @@ static BOOL Shelf_osCheck(id self, SEL _cmd, IMP orig, void *a, void *b, void *c
     // The main app's OS check is forced YES (so an iOS-27 app installs on iOS 15). A real Apple
     // Watch bundle keeps its real answer, so installd marks it not-applicable and skips it rather
     // than trying to install a watchOS-10 app this device can't run.
-    BOOL watch = IsWatchBundle(self);
-    if (watch) {
-        static int wl = 0;
-        if (wl++ < 10) HLog(@"watch bundle: real -%@", NSStringFromSelector(_cmd));
-        if (orig) return ((BOOL (*)(id, SEL, void *, void *, void *, void *))orig)(self, _cmd, a, b, c, d);
-    }
+    // Force every applicability check to pass, for the main app AND the Watch bundle. We used to
+    // keep the real answer for Watch bundles, but that made installd half-accept a watch app:
+    // applicable enough to expect its executables, not applicable enough to install it, so it
+    // failed with "is not expected to contain watch app executables" / "No WatchKit 2.0
+    // placeholder found" (both MIInstallerErrorDomain 85, seen on Twitter/Tweetie2). Saying yes
+    // to the Watch bundle's OS *and* device-family/capability checks makes installd accept the
+    // whole bundle; the watch app just rides along unused, and watch validation is neutered below
+    // so the old "Have 8.9999; need 10.0" (error 92) can't come back.
+    (void)orig; (void)a; (void)b; (void)c; (void)d;
     static int logged = 0;
-    if (logged++ < 20) HLog(@"allowed -%@", NSStringFromSelector(_cmd));
+    if (logged++ < 30) HLog(@"allowed -%@%@", NSStringFromSelector(_cmd), IsWatchBundle(self) ? @" (watch)" : @"");
     return YES;
 }
 
 static BOOL IsOSCheck(NSString *sel) {
     NSString *s = sel.lowercaseString;
     if (![s hasPrefix:@"is"] && ![s hasPrefix:@"_is"]) return NO;
-    // e.g. isApplicableToCurrentOSVersionWithError:, isApplicableToOSVersion:error:,
-    //      _isMinimumOSVersion:applicableToOSVersion:requiredOS:error:, isApplicableToCurrentDeviceFamilyWithError: is NOT touched
+    // OS-version checks AND device-family/capability checks. The device-family/capability ones used
+    // to be left alone, but a watch app fails them on an iPad (no watch hardware), and that partial
+    // failure is exactly what produced the error-85 mismatch above, so we force them too. For the
+    // main app these were already passing (it's a real iPad app), so forcing them changes nothing.
+    // Matches: isApplicableToCurrentOSVersionWithError:, isApplicableToOSVersion:error:,
+    //   _isMinimumOSVersion:applicableToOSVersion:requiredOS:error:,
+    //   isApplicableToCurrentDeviceFamilyWithError:, isApplicableToCurrentDeviceCapabilitiesWithError:
     return ([s containsString:@"applicabletocurrentosversion"] ||
             [s containsString:@"applicabletoosversion"] ||
-            [s containsString:@"minimumosversion"]) && [s hasSuffix:@"error:"];
+            [s containsString:@"minimumosversion"] ||
+            [s containsString:@"applicabletocurrentdevicefamily"] ||
+            [s containsString:@"applicabletocurrentdevicecapabilities"]) && [s hasSuffix:@"error:"];
 }
 
 // installd's Apple-Watch validation/verification methods. iOS 15 can't make sense of a newer
