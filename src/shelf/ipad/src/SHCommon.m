@@ -24,6 +24,9 @@ void SHLog(NSString *fmt, ...) {
         }
         FILE *f = fopen(SH_LOG.UTF8String, "a");
         if (f) { fputs(line.UTF8String, f); fclose(f); }
+        // shelfctl over SSH runs as root: a log it creates (or rolls) would be root-owned and
+        // shelfd (mobile) could never write to it again
+        if (geteuid() == 0) chown(SH_LOG.UTF8String, 501, 501);
     }
 }
 
@@ -37,6 +40,7 @@ void SHLog(NSString *fmt, ...) {
     c.owner = d[@"owner"]; c.repo = d[@"repo"]; c.token = d[@"token"];
     c.country = [d[@"country"] length] ? d[@"country"] : @"us";
     c.pollSeconds = [d[@"pollSeconds"] integerValue] ?: 120;
+    if (c.pollSeconds < 30) c.pollSeconds = 30; // 0/negative would spin the loop and hammer GitHub's rate limit
     c.autoUpdate = d[@"autoUpdate"] ? [d[@"autoUpdate"] boolValue] : YES;
     c.removeAfter = d[@"removeAfter"] ? [d[@"removeAfter"] boolValue] : YES;
     return c;
@@ -64,7 +68,9 @@ static NSURLSession *SHSession(void) {
         NSURLSessionConfiguration *c = [NSURLSessionConfiguration ephemeralSessionConfiguration];
         c.URLCache = nil;   // GitHub's contents API is cacheable; a stale sha makes every PUT 409
         c.requestCachePolicy = NSURLRequestReloadIgnoringLocalAndRemoteCacheData;
-        c.timeoutIntervalForResource = 60 * 60; // big IPAs
+        // big IPAs: this caps the WHOLE transfer, and 1 hour cut off ~2 GB uploads on Wi-Fi slower
+        // than ~4.5 Mbit/s. Stalls are still caught by each request's idle timeoutInterval.
+        c.timeoutIntervalForResource = 6 * 60 * 60;
         c.HTTPMaximumConnectionsPerHost = 4;
         s = [NSURLSession sessionWithConfiguration:c];
     });
@@ -150,10 +156,14 @@ static NSString *SHEsc(NSString *p) {
     return [j isKindOfClass:NSArray.class] ? j : @[];
 }
 
-- (NSData *)getFile:(NSString *)path sha:(NSString **)sha {
+- (NSData *)getFile:(NSString *)path sha:(NSString **)sha { return [self getFile:path sha:sha status:NULL]; }
+
+- (NSData *)getFile:(NSString *)path sha:(NSString **)sha status:(NSInteger *)status {
     SHResponse *r = SHRequest(@"GET", [self api:[@"/contents/" stringByAppendingString:SHEsc(path)]], [self hdr], nil, 30);
+    if (status) *status = r.status; // 0 = network error
     if (r.status != 200) { if (sha) *sha = nil; return nil; }
     NSDictionary *j = [r json];
+    if (![j isKindOfClass:NSDictionary.class]) { if (sha) *sha = nil; if (status) *status = 0; return nil; } // a dir, or bad JSON
     if (sha) *sha = j[@"sha"];
     NSString *b64 = [j[@"content"] stringByReplacingOccurrencesOfString:@"\n" withString:@""];
     NSData *d = b64.length ? [[NSData alloc] initWithBase64EncodedString:b64 options:0] : nil;
@@ -161,6 +171,7 @@ static NSString *SHEsc(NSString *p) {
         NSMutableDictionary *h = [[self hdr] mutableCopy]; h[@"Accept"] = @"application/vnd.github.raw";
         SHResponse *raw = SHRequest(@"GET", [self api:[@"/contents/" stringByAppendingString:SHEsc(path)]], h, nil, 60);
         if (raw.status == 200) d = raw.body;
+        else if (status) *status = raw.status ?: -1; // content couldn't be fetched: not a real (empty) file
     }
     return d ?: [NSData data];
 }
@@ -208,15 +219,27 @@ static NSMutableDictionary<NSString *, NSString *> *SHKnownSha(void) {
 }
 
 - (NSDictionary *)uploadAsset:(NSString *)filePath name:(NSString *)name toRelease:(NSDictionary *)rel {
-    // replace any older assets so each app keeps just its newest IPA
+    // Only an asset with the same name has to go first (GitHub rejects duplicate names). The rest
+    // are deleted after the new upload lands: deleting first meant a failed upload left the catalog
+    // pointing at an asset that no longer exists, so the phone couldn't install the old version either.
     for (NSDictionary *a in rel[@"assets"])
-        SHRequest(@"DELETE", [self api:[NSString stringWithFormat:@"/releases/assets/%@", a[@"id"]]], [self hdr], nil, 30);
+        if ([a[@"name"] isEqualToString:name])
+            SHRequest(@"DELETE", [self api:[NSString stringWithFormat:@"/releases/assets/%@", a[@"id"]]], [self hdr], nil, 30);
     NSMutableDictionary *h = [[self hdr] mutableCopy];
     h[@"Content-Type"] = @"application/octet-stream";
+    // URLQueryAllowedCharacterSet leaves '&', '+', '=' alone, which would cut or change the name
+    NSCharacterSet *unreserved = [NSCharacterSet characterSetWithCharactersInString:
+        @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"];
     NSString *url = [NSString stringWithFormat:@"https://uploads.github.com/repos/%@/%@/releases/%@/assets?name=%@",
-                     _c.owner, _c.repo, rel[@"id"], [name stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLQueryAllowedCharacterSet]];
+                     _c.owner, _c.repo, rel[@"id"], [name stringByAddingPercentEncodingWithAllowedCharacters:unreserved]];
     SHResponse *r = SHUploadFile(url, h, filePath);
-    if (r.status == 201) return [r json];
+    if (r.status == 201) {
+        NSDictionary *asset = [r json];
+        for (NSDictionary *a in rel[@"assets"])
+            if (![a[@"name"] isEqualToString:name] && ![[a[@"id"] description] isEqualToString:[asset[@"id"] description]])
+                SHRequest(@"DELETE", [self api:[NSString stringWithFormat:@"/releases/assets/%@", a[@"id"]]], [self hdr], nil, 30);
+        return asset;
+    }
     SHLog(@"github upload %@ -> %ld %@ %@", name, (long)r.status, r.error, [[NSString alloc] initWithData:r.body encoding:4]);
     return nil;
 }

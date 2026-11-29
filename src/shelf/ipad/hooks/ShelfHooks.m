@@ -10,6 +10,7 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #include <mach-o/dyld.h>
+#include <os/lock.h>
 
 static NSString *gSpoof = @"99.0";
 static NSString *gProc;
@@ -34,7 +35,10 @@ static NSString *SpoofVersion(void) {
 
 static IMP gOrigSetHeader;
 static void Shelf_setValue(NSMutableURLRequest *self, SEL _cmd, NSString *value, NSString *field) {
-    if (value && [field caseInsensitiveCompare:@"User-Agent"] == NSOrderedSame &&
+    // FIX: a nil field made [nil caseInsensitiveCompare:] return 0 == NSOrderedSame, and a non-string
+    // value would crash in stringByReplacing… inside appstored. Only touch real string pairs.
+    if ([value isKindOfClass:NSString.class] && [field isKindOfClass:NSString.class] &&
+        [field caseInsensitiveCompare:@"User-Agent"] == NSOrderedSame &&
         [self.URL.absoluteString containsString:@"/buyProduct"]) {
         value = [value stringByReplacingOccurrencesOfString:@"iOS/[0-9.]+"
                                                  withString:[@"iOS/" stringByAppendingString:gSpoof]
@@ -52,10 +56,15 @@ static void Shelf_setValue(NSMutableURLRequest *self, SEL _cmd, NSString *value,
 // understand ("WatchKit 2.0 app ... does not have a WKWatchKitApp key", error 92) and rejects
 // the whole install. With the real answer it just skips the watch part, like AppStoreTroller does.
 //
-// One forwarder serves every check: they all take only pointer/integer args (version strings,
+// One forwarder body serves every check: they all take only pointer/integer args (version strings,
 // an integer, NSError **), so passing four argument registers through to the original is safe
-// on arm64 whatever the real arity is.
-static NSMutableDictionary<NSString *, NSValue *> *gOrigOS;   // "Class -sel" -> original IMP
+// on arm64 (HookInstalldClass refuses anything with >4 args or float/struct args).
+//
+// FIX: each hooked method now gets its own block IMP that captures *its own* original. The old
+// single IMP looked the original up in a shared dictionary starting from the object's dynamic
+// class, so a subclass original that calls [super sameCheck] landed back in the forwarder, which
+// found the subclass original again -> infinite recursion (installd stack overflow) for watch
+// bundles. It also removes the unsynchronised gOrigOS dictionary read from installd's threads.
 
 static BOOL IsWatchBundle(id bundle) {
     @try {
@@ -92,12 +101,10 @@ static void StripWatchFromStaging(id bundle) {
     }
 }
 
-static BOOL Shelf_osCheck(id self, SEL _cmd, void *a, void *b, void *c, void *d) {
-    if (!IsWatchBundle(self)) StripWatchFromStaging(self);
-    if (IsWatchBundle(self)) {
-        IMP orig = NULL;
-        for (Class k = object_getClass(self); k && !orig; k = class_getSuperclass(k))
-            orig = [gOrigOS[[NSString stringWithFormat:@"%@ -%@", NSStringFromClass(k), NSStringFromSelector(_cmd)]] pointerValue];
+static BOOL Shelf_osCheck(id self, SEL _cmd, IMP orig, void *a, void *b, void *c, void *d) {
+    BOOL watch = IsWatchBundle(self);
+    if (!watch) StripWatchFromStaging(self);
+    if (watch) {
         static int wl = 0;
         if (wl++ < 10) HLog(@"watch bundle: real -%@", NSStringFromSelector(_cmd));
         if (orig) return ((BOOL (*)(id, SEL, void *, void *, void *, void *))orig)(self, _cmd, a, b, c, d);
@@ -118,6 +125,19 @@ static BOOL IsOSCheck(NSString *sel) {
 }
 
 static BOOL gInstalldHooked;
+static os_unfair_lock gHookLock = OS_UNFAIR_LOCK_INIT;
+
+// only integer/pointer/object args fit the 4-register pass-through
+static BOOL ArgsFitForwarder(Method m) {
+    unsigned n = method_getNumberOfArguments(m);
+    if (n > 6) return NO;                                  // self, _cmd + at most 4
+    for (unsigned i = 2; i < n; i++) {
+        char t[64] = {0}; method_getArgumentType(m, i, t, sizeof t);
+        const char *p = t; while (*p && strchr("rnNoORV", *p)) p++;   // skip qualifiers
+        if (!*p || strchr("fd{([", *p)) return NO;          // float/double/struct/union/array
+    }
+    return YES;
+}
 
 static void HookInstalldClass(Class cls) {
     unsigned n = 0;
@@ -127,26 +147,45 @@ static void HookInstalldClass(Class cls) {
         const char *types = method_getTypeEncoding(ms[i]);
         BOOL returnsBool = types && (types[0] == 'B' || types[0] == 'c');
         if (IsOSCheck(name) && returnsBool) {
-            if (!gOrigOS) gOrigOS = [NSMutableDictionary dictionary];
-            IMP orig = method_setImplementation(ms[i], (IMP)Shelf_osCheck);
-            gOrigOS[[NSString stringWithFormat:@"%@ -%@", NSStringFromClass(cls), name]] = [NSValue valueWithPointer:(void *)orig];
+            if (!ArgsFitForwarder(ms[i])) { HLog(@"skipped %@ -%@ (args don't fit forwarder)", NSStringFromClass(cls), name); continue; }
+            SEL sel = method_getName(ms[i]);
+            __block IMP orig = NULL;
+            // block IMP: x0=block, x1=self, x2..x5 = the method's args (the _cmd slot is dropped)
+            IMP imp = imp_implementationWithBlock(^BOOL(id self, void *a, void *b, void *c, void *d) {
+                return Shelf_osCheck(self, sel, orig, a, b, c, d);
+            });
+            orig = method_getImplementation(ms[i]);          // set before installing so callers never see NULL
+            orig = method_setImplementation(ms[i], imp);
             HLog(@"hooked %@ -%@", NSStringFromClass(cls), name);
-            gInstalldHooked = YES;
+            __atomic_store_n(&gInstalldHooked, YES, __ATOMIC_RELEASE);
         }
     }
     free(ms);
 }
 
+// FIX: dyld add-image callbacks can run on several threads at once (dlopen from any thread);
+// without the lock two threads could hook the same method twice, the second recording our own
+// forwarder as the "original".
 static void TryHookInstalld(void) {
-    if (gInstalldHooked) return;
-    for (NSString *name in @[ @"MIBundle", @"MIExecutableBundle", @"MIAppBundle" ]) {
-        Class c = NSClassFromString(name);
-        if (c) HookInstalldClass(c);
+    // re-entry on the same thread (HLog/NSLog loading an image mid-hook) must not relock:
+    // os_unfair_lock aborts on recursive locking, and a nested pass would hook twice
+    static __thread int busy = 0;
+    if (busy) return;
+    busy = 1;
+    os_unfair_lock_lock(&gHookLock);
+    if (!gInstalldHooked) {
+        for (NSString *name in @[ @"MIBundle", @"MIExecutableBundle", @"MIAppBundle" ]) {
+            Class c = NSClassFromString(name);
+            if (c) HookInstalldClass(c);
+        }
     }
+    os_unfair_lock_unlock(&gHookLock);
+    busy = 0;
 }
 
 static void ImageAdded(const struct mach_header *mh, intptr_t slide) {
-    if (!gInstalldHooked) TryHookInstalld();
+    if (__atomic_load_n(&gInstalldHooked, __ATOMIC_ACQUIRE)) return;
+    @autoreleasepool { TryHookInstalld(); }   // FIX: no pool exists during image load
 }
 
 #pragma mark - diagnostics: who rejects an install?
@@ -156,10 +195,14 @@ static void ImageAdded(const struct mach_header *mh, intptr_t slide) {
 static IMP gOrigErrInit;
 static id Shelf_errInit(NSError *self, SEL _cmd, NSString *domain, NSInteger code, NSDictionary *info) {
     static int count = 0;
-    if (count < 40 && domain && ([domain containsString:@"MIInstaller"] || [domain containsString:@"ASD"] ||
+    // FIX: reentrancy guard. Anything below (HLog, NSLog, callStackSymbols) that makes an NSError
+    // would come straight back here; a per-thread flag makes nested inits go straight through.
+    static __thread int inHook = 0;
+    if (!inHook && count < 40 && [domain isKindOfClass:NSString.class] && ([domain containsString:@"MIInstaller"] || [domain containsString:@"ASD"] ||
                                  [domain containsString:@"SSError"] || [domain containsString:@"Install"])) {
-        count++;
-        NSString *desc = info[NSLocalizedDescriptionKey] ?: info[@"NSLocalizedFailureReason"] ?: @"";
+        count++; inHook = 1;
+        NSDictionary *ui = [info isKindOfClass:NSDictionary.class] ? info : nil;   // FIX: don't trust callers' userInfo type
+        NSString *desc = ui[NSLocalizedDescriptionKey] ?: ui[@"NSLocalizedFailureReason"] ?: @"";
         NSArray *stack = [NSThread callStackSymbols];
         NSMutableArray *frames = [NSMutableArray array];
         for (NSUInteger i = 1; i < stack.count && frames.count < 6; i++) {
@@ -168,6 +211,7 @@ static id Shelf_errInit(NSError *self, SEL _cmd, NSString *domain, NSInteger cod
             [frames addObject:r.location != NSNotFound ? [f substringFromIndex:r.location] : [f substringFromIndex:MIN((NSUInteger)52, f.length)]];
         }
         HLog(@"error %@ %ld: %@\n    via %@", domain, (long)code, desc, [frames componentsJoinedByString:@"\n    via "]);
+        inHook = 0;
     }
     return ((id (*)(id, SEL, NSString *, NSInteger, NSDictionary *))gOrigErrInit)(self, _cmd, domain, code, info);
 }

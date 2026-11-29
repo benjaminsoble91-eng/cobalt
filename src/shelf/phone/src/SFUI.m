@@ -156,21 +156,26 @@ void SFHandOff(NSURL *ipa, SFApp *app, UIViewController *from, UIView *anchor) {
 }
 
 // a download started elsewhere (another cell) should still drive this ring
+// FIX: buttons live in reused cells. The progress block outlived the cell's app, so app A's
+// download kept drawing its ring on the button now showing app B. Only draw for the same app.
+static BOOL SameApp(SFGetButton *b, SFApp *a) { return b && [b.app.adamId isEqualToString:a.adamId]; }
+
 - (void)rewire {
     SFApp *a = _app; __weak typeof(self) w = self;
     // only mirrors progress; completion stays with whoever started the download
-    [SFStore.shared download:a progress:^(float p) { [w showRing:p]; } done:^(NSURL *f, NSString *e) {}];
+    [SFStore.shared download:a progress:^(float p) { if (SameApp(w, a)) [w showRing:p]; } done:^(NSURL *f, NSString *e) {}];
 }
 
 - (void)start {
     SFApp *a = _app; __weak typeof(self) w = self;
     UIViewController *host = self.host;
-    [SFStore.shared download:a progress:^(float p) { [w showRing:p]; } done:^(NSURL *file, NSString *err) {
+    [SFStore.shared download:a progress:^(float p) { if (SameApp(w, a)) [w showRing:p]; } done:^(NSURL *file, NSString *err) {
         [NSNotificationCenter.defaultCenter postNotificationName:SFCatalogChanged object:nil];
         UIViewController *from = host.view.window ? host : TopVC();
         if (err && ![err isEqualToString:@"cancelled"]) Alert(from, @"Download failed", err);
         // hand straight to Benstore (falls back to the frontmost screen if this one's gone)
-        if (file) SFHandOff(file, a, from, w.window ? w : from.view);
+        // anchor on the button only if it still shows this app (cells get reused)
+        if (file) SFHandOff(file, a, from, (w.window && SameApp(w, a)) ? w : from.view);
     }];
 }
 
@@ -195,7 +200,7 @@ void SFHandOff(NSURL *ipa, SFApp *app, UIViewController *from, UIView *anchor) {
     }
     [self showSpinner];
     [s requestApp:a done:^(NSString *err) {
-        [self refreshState];
+        [self refreshState];   // (already for whatever app this reused button now shows)
         if (err && self.host) Alert(self.host, @"Couldn't request", err);
     }];
 }
@@ -558,10 +563,18 @@ static UIView *EmptyView(NSString *symbol, NSString *title, NSString *body) {
         [self.tableView reloadData];
     };
     if (m) {
-        NSURL *u = [NSURL URLWithString:[NSString stringWithFormat:@"https://itunes.apple.com/lookup?id=%@&country=%@", query, SFStore.shared.country]];
+        // FIX: build with NSURLComponents; a country with odd characters gave a nil URL and
+        // dataTaskWithURL:nil throws
+        NSURLComponents *uc = [NSURLComponents componentsWithString:@"https://itunes.apple.com/lookup"];
+        uc.queryItems = @[ [NSURLQueryItem queryItemWithName:@"id" value:query],
+                           [NSURLQueryItem queryItemWithName:@"country" value:SFStore.shared.country.length ? SFStore.shared.country : @"us"] ];
+        NSURL *u = uc.URL;
+        if (!u) { finish(@[]); return; }
         [[NSURLSession.sharedSession dataTaskWithURL:u completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
             NSMutableArray *out = [NSMutableArray array];
-            for (NSDictionary *x in (d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil][@"results"] : nil)) [out addObject:[SFApp fromITunes:x]];
+            id j = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+            id res = [j isKindOfClass:NSDictionary.class] ? j[@"results"] : nil;
+            if ([res isKindOfClass:NSArray.class]) for (NSDictionary *x in res) if ([x isKindOfClass:NSDictionary.class]) [out addObject:[SFApp fromITunes:x]];
             dispatch_async(dispatch_get_main_queue(), ^{ finish(out); });
         }] resume];
     } else {
@@ -801,7 +814,9 @@ static UIView *EmptyView(NSString *symbol, NSString *title, NSString *body) {
         UILabel *d = L([UIFont preferredFontForTextStyle:UIFontTextStyleBody], UIColor.labelColor, 6); d.text = a.desc;
         UIButton *more = [UIButton buttonWithType:UIButtonTypeSystem];
         [more setTitle:@"more" forState:UIControlStateNormal]; more.contentHorizontalAlignment = UIControlContentHorizontalAlignmentTrailing;
-        [more addAction:[UIAction actionWithHandler:^(__kindof UIAction *x) { d.numberOfLines = 0; more.hidden = YES; }] forControlEvents:UIControlEventTouchUpInside];
+        // FIX: the action captured `more` strongly (more -> action -> block -> more): every app page leaked
+        __weak UILabel *wd = d; __weak UIButton *wmore = more;
+        [more addAction:[UIAction actionWithHandler:^(__kindof UIAction *x) { wd.numberOfLines = 0; wmore.hidden = YES; }] forControlEvents:UIControlEventTouchUpInside];
         [_stack addArrangedSubview:[self divider]];
         [_stack addArrangedSubview:d]; [_stack setCustomSpacing:0 afterView:d]; [_stack addArrangedSubview:more];
     }
@@ -875,7 +890,9 @@ static UIView *EmptyView(NSString *symbol, NSString *title, NSString *body) {
     s.owner = [_owner.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
     s.repo = [_repo.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
     s.token = [_token.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    s.country = _country.text.length ? _country.text.lowercaseString : @"us";
+    // FIX: trim like the other fields; "us " broke every App Store lookup/search URL
+    NSString *cc = [_country.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    s.country = cc.length ? cc.lowercaseString : @"us";
     [s saveSettings];
 }
 - (void)done { [self store]; [SFStore.shared refresh:nil]; [self dismissViewControllerAnimated:YES completion:nil]; }

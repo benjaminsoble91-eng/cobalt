@@ -1,3 +1,5 @@
 #!/var/jb/bin/sh
+# dpkg's PATH isn't guaranteed to include the rootless prefix (launchctl/killall live there)
+export PATH=/var/jb/usr/bin:/var/jb/bin:/var/jb/usr/sbin:/var/jb/sbin:$PATH
 killall -9 appstored itunesstored installd 2>/dev/null
 exit 0

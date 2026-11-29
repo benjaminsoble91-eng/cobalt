@@ -6,7 +6,7 @@
 #define SH_LOG         SH_ROOT @"/shelfd.log"
 #define SH_WORK        SH_ROOT @"/work"
 #define SH_KICK_NOTIFY "com.shelf.shelfd.kick"
-#define SH_VERSION     @"1.4.4"
+#define SH_VERSION     @"1.5"
 
 void SHLog(NSString *fmt, ...) NS_FORMAT_FUNCTION(1, 2);
 
@@ -41,6 +41,9 @@ SHResponse *SHUploadFile(NSString *url, NSDictionary *headers, NSString *filePat
 - (NSError *)checkAccess;                                       // repo reachable + private + writable
 - (NSArray<NSDictionary *> *)listDir:(NSString *)path;          // contents API entries, [] if missing
 - (NSData *)getFile:(NSString *)path sha:(NSString **)sha;      // nil if missing
+// Same, but also reports the HTTP status (404 = really missing; anything else non-200 = couldn't
+// read it). Callers that overwrite a file when it "doesn't exist" must check this.
+- (NSData *)getFile:(NSString *)path sha:(NSString **)sha status:(NSInteger *)status;
 - (BOOL)putFile:(NSString *)path data:(NSData *)data message:(NSString *)msg;
 - (BOOL)deleteFile:(NSString *)path sha:(NSString *)sha message:(NSString *)msg;
 - (NSDictionary *)releaseForTag:(NSString *)tag create:(BOOL)create title:(NSString *)title;

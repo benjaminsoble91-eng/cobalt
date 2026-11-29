@@ -210,13 +210,19 @@ static BOOL KCWrite(NSString *v) {
     }];
 
     // live status: queue/ + status/
-    NSMutableDictionary *st = [NSMutableDictionary dictionary];
+    // FIX: the two listings finish in either order, and the old merge was order-dependent: when
+    // status/ came back first, a fresh queue entry never replaced an old ready/failed status (so a
+    // re-request showed REFRESH/RETRY). Collect both separately and merge once at the end.
+    NSMutableDictionary *st = [NSMutableDictionary dictionary];      // from status/
+    NSMutableDictionary *queued = [NSMutableDictionary dictionary];  // from queue/
     dispatch_group_enter(g);
     [self send:[self gh:@"/contents/queue" method:@"GET"] done:^(NSInteger code, id j, NSData *d) {
         if ([j isKindOfClass:NSArray.class]) for (NSDictionary *f in j) {
-            NSString *aid = [f[@"name"] stringByDeletingPathExtension];
+            // FIX: guard odd entries; a nil name used to crash on st[nil] = s
+            NSString *aid = [f isKindOfClass:NSDictionary.class] ? [S(f[@"name"]) stringByDeletingPathExtension] : nil;
+            if (!aid.length) continue;
             SFStatus *s = [SFStatus new]; s.adamId = aid; s.state = SFRequestQueued; s.message = @"Waiting for the iPad";
-            @synchronized (st) { if (!st[aid]) st[aid] = s; }
+            queued[aid] = s;
         }
         dispatch_group_leave(g);
     }];
@@ -225,19 +231,19 @@ static BOOL KCWrite(NSString *v) {
         if (![j isKindOfClass:NSArray.class]) { dispatch_group_leave(g); return; }
         dispatch_group_t g2 = dispatch_group_create();
         for (NSDictionary *f in j) {
+            if (![f isKindOfClass:NSDictionary.class] || !S(f[@"path"]).length) continue;   // FIX: nil path crashed stringByAppendingString:
+            NSString *fileId = [S(f[@"name"]) stringByDeletingPathExtension];
             dispatch_group_enter(g2);
             [self getRaw:f[@"path"] done:^(NSInteger c2, NSData *data) {
                 NSDictionary *sj = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
                 if ([sj isKindOfClass:NSDictionary.class]) {
                     SFStatus *s = [SFStatus new];
                     s.adamId = S(sj[@"adamId"]); s.name = S(sj[@"name"]); s.message = S(sj[@"message"]);
+                    if (!s.adamId.length) s.adamId = fileId;   // status/<adamId>.json
+                    if (!s.adamId.length) { dispatch_group_leave(g2); return; }
                     NSString *state = S(sj[@"state"]);
                     s.state = [state isEqualToString:@"ready"] ? SFRequestReady : [state isEqualToString:@"failed"] ? SFRequestFailed : SFRequestWorking;
-                    @synchronized (st) {
-                        SFStatus *q = st[s.adamId];
-                        // a fresh queue entry beats an old finished status
-                        if (!q || s.state == SFRequestWorking) st[s.adamId] = s;
-                    }
+                    st[s.adamId] = s;   // callbacks all run on main
                 }
                 dispatch_group_leave(g2);
             }];
@@ -247,6 +253,11 @@ static BOOL KCWrite(NSString *v) {
 
     dispatch_group_notify(g, dispatch_get_main_queue(), ^{
         self->_refreshing = NO;
+        // a fresh queue entry beats an old finished status; a working status beats the queue entry
+        [queued enumerateKeysAndObjectsUsingBlock:^(NSString *aid, SFStatus *q, BOOL *stop) {
+            SFStatus *s = st[aid];
+            if (!s || s.state != SFRequestWorking) st[aid] = q;
+        }];
         self.statuses = st;
         [self->_justRequested minusSet:[NSSet setWithArray:st.allKeys]];
         self.lastError = err;
@@ -373,9 +384,20 @@ static BOOL KCWrite(NSString *v) {
 
 #pragma mark downloads
 
+// FIX: the file name comes from the catalog. An empty assetName made the destination the IPAs
+// folder itself, so finishing a download did removeItemAtPath:<Documents/IPAs> and wiped every
+// saved IPA; a name with "/" or ".." could escape the folder. Use a safe last path component.
+static NSString *IPAName(SFApp *app) {
+    NSString *n = app.assetName.lastPathComponent;
+    if (!n.length || [n isEqualToString:@"."] || [n isEqualToString:@".."] || [n isEqualToString:@"/"])
+        n = app.adamId.length ? [app.adamId stringByAppendingPathExtension:@"ipa"] : nil;
+    return n;
+}
+
 - (NSURL *)localIPAFor:(SFApp *)app {
-    if (!app.assetName.length) return nil;
-    NSString *p = [[self ipaDir] stringByAppendingPathComponent:app.assetName];
+    NSString *name = IPAName(app);
+    if (!name.length) return nil;
+    NSString *p = [[self ipaDir] stringByAppendingPathComponent:name];
     return [NSFileManager.defaultManager fileExistsAtPath:p] ? [NSURL fileURLWithPath:p] : nil;
 }
 - (BOOL)isDownloading:(SFApp *)app { return _downloads[app.adamId] != nil; }
@@ -413,7 +435,7 @@ static BOOL KCWrite(NSString *v) {
  totalBytesWritten:(int64_t)w totalBytesExpectedToWrite:(int64_t)total {
     SFDownload *dl = _downloads[t.taskDescription];
     long long expected = total > 0 ? total : dl.app.assetSize;
-    dl.progress = expected > 0 ? (float)((double)w / expected) : 0;
+    dl.progress = expected > 0 ? (float)MIN(1.0, (double)w / expected) : 0;   // assetSize can be stale
     if (dl.onProgress) dl.onProgress(dl.progress);
 }
 
@@ -421,7 +443,9 @@ static BOOL KCWrite(NSString *v) {
     SFDownload *dl = _downloads[t.taskDescription];
     NSInteger st = [t.response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)t.response).statusCode : 0;
     if (st != 200) { objc_setAssociatedObject(t, "err", @(st), OBJC_ASSOCIATION_RETAIN); return; }
-    NSString *dest = [[self ipaDir] stringByAppendingPathComponent:dl.app.assetName];
+    NSString *name = dl ? IPAName(dl.app) : nil;
+    if (!name.length) return;   // unknown task / no usable name: let didComplete report "missing"
+    NSString *dest = [[self ipaDir] stringByAppendingPathComponent:name];
     [NSFileManager.defaultManager removeItemAtPath:dest error:nil];
     [NSFileManager.defaultManager moveItemAtURL:loc toURL:[NSURL fileURLWithPath:dest] error:nil];
 }
@@ -454,7 +478,9 @@ void SFLoadImage(NSString *url, UIImageView *iv) {
     UIImage *hit = [cache objectForKey:url];
     if (hit) { iv.image = hit; return; }
     iv.image = nil;
-    [[sess dataTaskWithURL:[NSURL URLWithString:url] completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+    NSURL *u = [NSURL URLWithString:url];
+    if (!u) return;   // FIX: dataTaskWithURL:nil throws (bad icon/screenshot string in the catalog)
+    [[sess dataTaskWithURL:u completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
         UIImage *img = d ? [UIImage imageWithData:d] : nil;
         if (!img) return;
         [cache setObject:img forKey:url];
