@@ -299,6 +299,7 @@ NSError *SHDecryptBundle(NSString *installedApp, NSString *outApp, NSUInteger *d
 
     NSUInteger count = 0;
     NSMutableArray *skippedExts = [NSMutableArray array];
+    NSMutableArray<NSString *> *strippedDirs = [NSMutableArray array];   // "PlugIns/Foo.appex/"
     SHLog(@"  copied app in %.0fs", -[t0 timeIntervalSinceNow]);
     // relative paths (iOS reports /var as /private/var, so never slice absolute paths), and
     // symlinks are never followed (a symlinked folder could make the walk go in circles)
@@ -306,11 +307,13 @@ NSError *SHDecryptBundle(NSString *installedApp, NSString *outApp, NSUInteger *d
     NSArray *keys = @[NSURLIsRegularFileKey, NSURLIsSymbolicLinkKey, NSURLFileSizeKey];
     NSDirectoryEnumerator *en = [fm enumeratorAtURL:root includingPropertiesForKeys:keys
                                             options:NSDirectoryEnumerationProducesRelativePathURLs errorHandler:nil];
-    // The main app binary is decrypted first. Extension binaries (.appex) may time out if
-    // iOS never launched them (no cached FairPlay keys). That's fine — the app works without
-    // its notification/widget/share extensions. We skip timed-out extensions and strip them
-    // from the bundle so codesigning stays clean.
-    BOOL isMainBinary = YES;
+    // Extension binaries (anything inside a .appex) may never decrypt if iOS never launched them
+    // (FairPlay never releases their keys). That's fine: the app works without its notification/
+    // widget/share extensions, so a failed extension is stripped from the bundle and we move on.
+    // A failure anywhere else (the main binary, a framework) still fails the app.
+    // This is decided by path: the walk is directory order, not main-binary-first (Spotify's
+    // PlugIns/NotificationContentExtension came up before Spotify itself), so "first binary
+    // = main binary" made an optional extension's timeout fail the whole app.
     for (NSURL *u in en) {
         NSNumber *reg = nil, *lnk = nil, *size = nil;
         [u getResourceValue:&reg forKey:NSURLIsRegularFileKey error:nil];
@@ -320,17 +323,22 @@ NSError *SHDecryptBundle(NSString *installedApp, NSString *outApp, NSUInteger *d
         if (!reg.boolValue || size.unsignedLongLongValue < 0x4000) continue;
         NSString *rel = u.relativePath;
         if (!rel.length) continue;
+        // inside an extension we already stripped: its folder is gone from the copy
+        BOOL inStripped = NO;
+        for (NSString *x in strippedDirs) if ([rel hasPrefix:x]) { inStripped = YES; break; }
+        if (inStripped) continue;
         NSString *dst = [outApp stringByAppendingPathComponent:rel];
         NSString *src = [installedApp stringByAppendingPathComponent:rel];
         SHStep([@"decrypting " stringByAppendingString:rel]);
         BOOL enc = NO;
-        // Extensions get 2 minutes (a FairPlay hang there is common and they're optional); the
-        // main binary and frameworks get 15 (they don't hang, but can be big).
-        int limit = [rel containsString:@".appex/"] ? 120 : 900;
+        // Extensions get 60 s (a healthy one decrypts in seconds; a FairPlay hang there is common
+        // and they're optional); the main binary and frameworks get 15 min (they don't hang, but
+        // can be big).
+        int limit = [rel containsString:@".appex/"] ? 60 : 900;
         NSError *e = SHDecryptFileIsolated(src, dst, &enc, limit);
         if (e) {
-            // If the main binary fails, the whole app is broken — bail out.
-            if (isMainBinary) return e;
+            // Outside an extension: the app can't run without it, so fail the app.
+            if (![rel containsString:@".appex/"]) return e;
             // Extension binary timed out or failed — find which .appex it belongs to and
             // remove that extension entirely so codesigning doesn't trip over a half-decrypted
             // binary. The app will work fine without its extensions.
@@ -351,11 +359,13 @@ NSError *SHDecryptBundle(NSString *installedApp, NSString *outApp, NSUInteger *d
             if (extDir) {
                 [fm removeItemAtPath:extDir error:nil];
                 [skippedExts addObject:rel];
+                NSString *relExt = [extDir substringFromIndex:outApp.length];
+                while ([relExt hasPrefix:@"/"]) relExt = [relExt substringFromIndex:1];
+                [strippedDirs addObject:[relExt stringByAppendingString:@"/"]];
             }
             continue;
         }
-        if (enc) { count++; isMainBinary = NO; SHLog(@"  decrypted %@", rel); }
-        else isMainBinary = NO;
+        if (enc) { count++; SHLog(@"  decrypted %@", rel); }
     }
     if (skippedExts.count)
         SHLog(@"  stripped %lu extension(s) that couldn't be decrypted (app works without them)", (unsigned long)skippedExts.count);
