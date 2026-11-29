@@ -65,7 +65,7 @@
         {
           "class": "DepictionTableTextView",
           "title": "Version",
-          "text": "1.4.1"
+          "text": "1.4.2"
         },
         {
           "class": "DepictionTableTextView",
@@ -107,6 +107,17 @@
       "tabname": "Changelog",
       "class": "DepictionStackView",
       "views": [
+        {
+          "class": "DepictionSubheaderView",
+          "title": "1.4.2",
+          "useBoldText": true,
+          "useBottomMargin": false
+        },
+        {
+          "class": "DepictionMarkdownView",
+          "markdown": "- Fixed apps with an Apple Watch app (YouTube Music and many others) failing to install with \"WatchKit 2.0 app ... does not have a WKWatchKitApp key\". Watch bundles keep the real version check so installd skips them.",
+          "useSpacing": true
+        },
         {
           "class": "DepictionSubheaderView",
           "title": "1.4.1",

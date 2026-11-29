@@ -47,9 +47,36 @@ static void Shelf_setValue(NSMutableURLRequest *self, SEL _cmd, NSString *value,
 
 #pragma mark - installd
 
-// Any OS-applicability check: say yes. Extra arguments (version strings, NSError **) are ignored,
-// which is safe on arm64; we leave *error untouched because we return YES.
-static BOOL Shelf_yes(id self, SEL _cmd) {
+// Any OS-applicability check: say yes — EXCEPT for Apple Watch app bundles. Those keep the real
+// check; if we said yes, installd on iOS 15 tries to validate a newer-format watch app it doesn't
+// understand ("WatchKit 2.0 app ... does not have a WKWatchKitApp key", error 92) and rejects
+// the whole install. With the real answer it just skips the watch part, like AppStoreTroller does.
+//
+// One forwarder serves every check: they all take only pointer/integer args (version strings,
+// an integer, NSError **), so passing four argument registers through to the original is safe
+// on arm64 whatever the real arity is.
+static NSMutableDictionary<NSString *, NSValue *> *gOrigOS;   // "Class -sel" -> original IMP
+
+static BOOL IsWatchBundle(id bundle) {
+    @try {
+        if ([bundle respondsToSelector:@selector(isWatchApp)] &&
+            ((BOOL (*)(id, SEL))objc_msgSend)(bundle, @selector(isWatchApp))) return YES;
+        id url = [bundle respondsToSelector:@selector(bundleURL)] ? [bundle valueForKey:@"bundleURL"] : nil;
+        NSString *path = [url isKindOfClass:NSURL.class] ? [url path] : nil;
+        if ([path containsString:@"/Watch/"] || [path hasSuffix:@"/Watch"]) return YES;
+    } @catch (__unused id e) {}
+    return NO;
+}
+
+static BOOL Shelf_osCheck(id self, SEL _cmd, void *a, void *b, void *c, void *d) {
+    if (IsWatchBundle(self)) {
+        IMP orig = NULL;
+        for (Class k = object_getClass(self); k && !orig; k = class_getSuperclass(k))
+            orig = [gOrigOS[[NSString stringWithFormat:@"%@ -%@", NSStringFromClass(k), NSStringFromSelector(_cmd)]] pointerValue];
+        static int wl = 0;
+        if (wl++ < 10) HLog(@"watch bundle: real -%@", NSStringFromSelector(_cmd));
+        if (orig) return ((BOOL (*)(id, SEL, void *, void *, void *, void *))orig)(self, _cmd, a, b, c, d);
+    }
     static int logged = 0;
     if (logged++ < 20) HLog(@"allowed -%@", NSStringFromSelector(_cmd));
     return YES;
@@ -75,7 +102,9 @@ static void HookInstalldClass(Class cls) {
         const char *types = method_getTypeEncoding(ms[i]);
         BOOL returnsBool = types && (types[0] == 'B' || types[0] == 'c');
         if (IsOSCheck(name) && returnsBool) {
-            method_setImplementation(ms[i], (IMP)Shelf_yes);
+            if (!gOrigOS) gOrigOS = [NSMutableDictionary dictionary];
+            IMP orig = method_setImplementation(ms[i], (IMP)Shelf_osCheck);
+            gOrigOS[[NSString stringWithFormat:@"%@ -%@", NSStringFromClass(cls), name]] = [NSValue valueWithPointer:(void *)orig];
             HLog(@"hooked %@ -%@", NSStringFromClass(cls), name);
             gInstalldHooked = YES;
         }
