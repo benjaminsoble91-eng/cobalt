@@ -1084,3 +1084,25 @@ Depiction: depictions/com.mymculture.shelf.html
 SileoDepiction: depictions/native/com.mymculture.shelf.json
 Tag: role::enduser
 
+Package: com.mymculture.shelf
+Version: 1.7.6
+Architecture: iphoneos-arm64
+Maintainer: MYM Culture
+Depends: firmware (>= 15.0), mobilesubstrate, preferenceloader, zip
+Conflicts: com.shelf.shelfd
+Replaces: com.shelf.shelfd
+Provides: com.shelf.shelfd
+Filename: debs/com.mymculture.shelf_1.7.6_iphoneos-arm64.deb
+Size: 95368
+MD5sum: a15573e6d2fd25bfa912d3a668123389
+SHA1: 06964af42dea1aefcfde09d3b64d9e2b1c91f64b
+SHA256: 7a51c8a8d2321d554bb66c3c260a8a90c80b90e6a350320af056d861fda5eace
+Section: Utilities
+Description: Your own decrypted App Store. This iPad downloads apps, decrypts them, and stocks a private GitHub repo that the Shelf app on your phone installs from.
+Author: MYM Culture
+Name: Shelf
+Icon: assets/icon_com.mymculture.shelf.png
+Depiction: depictions/com.mymculture.shelf.html
+SileoDepiction: depictions/native/com.mymculture.shelf.json
+Tag: role::enduser
+

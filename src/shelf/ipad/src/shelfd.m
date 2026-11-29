@@ -73,10 +73,14 @@ static unsigned long long FreeBytes(void) {
 // same app forever. Track attempts in a file that survives the restart.
 #define SH_CURRENT SH_ROOT @"/current.plist"
 
+// The count is per Shelf version: a new version (which may well fix the crash) always gets a
+// fresh try, as the "crashed twice" message promises. It used to carry over, so an app that hit
+// the limit stayed skipped right after an update.
 static NSInteger BeginAttempt(NSString *adamId) {
     NSDictionary *c = [NSDictionary dictionaryWithContentsOfFile:SH_CURRENT];
-    NSInteger n = [c[@"adamId"] isEqualToString:adamId] ? [c[@"attempts"] integerValue] + 1 : 1;
-    [@{ @"adamId": adamId, @"attempts": @(n) } writeToFile:SH_CURRENT atomically:YES];
+    BOOL same = [c[@"adamId"] isEqualToString:adamId] && [c[@"version"] isEqualToString:SH_VERSION];
+    NSInteger n = same ? [c[@"attempts"] integerValue] + 1 : 1;
+    [@{ @"adamId": adamId, @"attempts": @(n), @"version": SH_VERSION } writeToFile:SH_CURRENT atomically:YES];
     return n;
 }
 static void EndAttempt(void) { [NSFileManager.defaultManager removeItemAtPath:SH_CURRENT error:nil]; }
@@ -87,14 +91,18 @@ static void EndAttempt(void) { [NSFileManager.defaultManager removeItemAtPath:SH
 static dispatch_source_t gTermSource; // kept alive for the life of the process
 static void UndoAttemptOnTerm(void) {
     signal(SIGTERM, SIG_IGN);
-    dispatch_source_t src = gTermSource = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGTERM, 0, dispatch_get_main_queue());
+    // Its own queue, NOT the main queue: stocking runs on the main thread and blocks for minutes
+    // (waiting on the App Store install, decrypting), so a main-queue handler never ran before
+    // launchd gave up and SIGKILLed us, and every Shelf update mid-app counted as a crash.
+    dispatch_queue_t q = dispatch_queue_create("shelf.sigterm", DISPATCH_QUEUE_SERIAL);
+    dispatch_source_t src = gTermSource = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGTERM, 0, q);
     dispatch_source_set_event_handler(src, ^{
         NSDictionary *c = [NSDictionary dictionaryWithContentsOfFile:SH_CURRENT];
         NSInteger n = [c[@"attempts"] integerValue] - 1;
-        if (n > 0) [@{ @"adamId": c[@"adamId"] ?: @"", @"attempts": @(n) } writeToFile:SH_CURRENT atomically:YES];
+        if (n > 0) [@{ @"adamId": c[@"adamId"] ?: @"", @"attempts": @(n), @"version": c[@"version"] ?: SH_VERSION } writeToFile:SH_CURRENT atomically:YES];
         else EndAttempt();
         SHLog(@"stopping (SIGTERM)");
-        exit(0);
+        _exit(0);   // we're off the main thread, which may be mid-stock: skip atexit/destructors
     });
     dispatch_resume(src);
 }
