@@ -198,6 +198,36 @@ static NSError *SHDecryptFile(NSString *srcPath, NSString *dstPath, BOOL *wasEnc
 
 #pragma mark - isolated decrypt (one child process per binary)
 
+// "iOS 16.0" from the arm64 slice's LC_BUILD_VERSION / LC_VERSION_MIN_IPHONEOS, or nil.
+static NSString *SHMinOS(NSString *path) {
+    int fd = open(path.fileSystemRepresentation, O_RDONLY);
+    if (fd < 0) return nil;
+    struct stat st; fstat(fd, &st);
+    SHSlice sl[16]; int n = SHSlices(fd, st.st_size, sl, 16);
+    int pick = n ? SHPickSlice(sl, n) : -1;
+    NSString *res = nil;
+    struct mach_header_64 mh;
+    if (pick >= 0 && pread(fd, &mh, sizeof mh, (off_t)sl[pick].offset) == sizeof mh && mh.magic == MH_MAGIC_64 && mh.sizeofcmds < (4u << 20)) {
+        NSMutableData *cmds = [NSMutableData dataWithLength:mh.sizeofcmds];
+        if (pread(fd, cmds.mutableBytes, mh.sizeofcmds, (off_t)(sl[pick].offset + sizeof mh)) == (ssize_t)mh.sizeofcmds) {
+            uint8_t *p = cmds.mutableBytes, *e = p + cmds.length;
+            for (uint32_t i = 0; i < mh.ncmds && p + sizeof(struct load_command) <= e; i++) {
+                struct load_command *lc = (struct load_command *)p;
+                if (lc->cmdsize == 0 || p + lc->cmdsize > e) break;
+                uint32_t v = 0;
+                if (lc->cmd == LC_BUILD_VERSION && lc->cmdsize >= sizeof(struct build_version_command))
+                    v = ((struct build_version_command *)p)->minos;
+                else if (lc->cmd == LC_VERSION_MIN_IPHONEOS && lc->cmdsize >= sizeof(struct version_min_command))
+                    v = ((struct version_min_command *)p)->version;
+                if (v) { res = [NSString stringWithFormat:@"iOS %u.%u", v >> 16, (v >> 8) & 0xff]; break; }
+                p += lc->cmdsize;
+            }
+        }
+    }
+    close(fd);
+    return res;
+}
+
 #ifndef POSIX_SPAWN_START_SUSPENDED
 #define POSIX_SPAWN_START_SUSPENDED 0x0080
 #endif
@@ -215,7 +245,10 @@ static void PrimeFairPlay(const char *bin) {
     pid_t pid = 0;
     int rc = posix_spawn(&pid, bin, NULL, &at, args, environ);
     posix_spawnattr_destroy(&at);
-    if (rc != 0 || pid <= 0) return;
+    if (rc != 0 || pid <= 0) {
+        SHLog(@"  couldn't start %s frozen (%s), decrypting anyway", strrchr(bin, '/') ? strrchr(bin, '/') + 1 : bin, strerror(rc));
+        return;
+    }
     usleep(300000);                       // let exec finish setting up the encrypted mappings
     kill(pid, SIGKILL);
     for (int i = 0; i < 30; i++) {        // reap it, but never hang on it
@@ -365,14 +398,17 @@ NSError *SHDecryptBundle(NSString *installedApp, NSString *outApp, NSUInteger *d
         NSError *e = SHDecryptFileIsolated(src, dst, &enc, limit);
         if (e) {
             // Outside an extension: the app can't run without it, so fail the app.
-            if (![rel containsString:@".appex/"]) return e;
+            if (![rel containsString:@".appex/"]) {
+                SHLog(@"  failed %@ [min %@] (%@)", rel, SHMinOS(src) ?: @"?", e.localizedDescription);
+                return e;
+            }
             // Extension binary timed out or failed — find which .appex it belongs to and
             // remove that extension entirely so codesigning doesn't trip over a half-decrypted
             // binary. The app will work fine without its extensions.
             NSString *desc = e.localizedDescription ?: @"";
             BOOL timedOut = [desc containsString:@"timed out"];
-            SHLog(@"  %@ %@ (%@), stripping extension",
-                  timedOut ? @"skipped" : @"failed", rel, desc);
+            SHLog(@"  %@ %@ [min %@] (%@), stripping extension",
+                  timedOut ? @"skipped" : @"failed", rel, SHMinOS(src) ?: @"?", desc);
             // Walk up the path to find the PlugIns/Foo.appex component
             NSString *extDir = nil;
             NSArray *comps = [rel pathComponents];
@@ -392,7 +428,7 @@ NSError *SHDecryptBundle(NSString *installedApp, NSString *outApp, NSUInteger *d
             }
             continue;
         }
-        if (enc) { count++; SHLog(@"  decrypted %@", rel); }
+        if (enc) { count++; SHLog(@"  decrypted %@ [min %@]", rel, SHMinOS(src) ?: @"?"); }
     }
     if (skippedExts.count)
         SHLog(@"  stripped %lu extension(s) that couldn't be decrypted (app works without them)", (unsigned long)skippedExts.count);
