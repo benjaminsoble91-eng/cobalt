@@ -1,5 +1,23 @@
 #!/var/jb/bin/sh
+# Shelf postrm. Args: remove | purge | upgrade <new-version> | ...
 # dpkg's PATH isn't guaranteed to include the rootless prefix (launchctl/killall live there)
 export PATH=/var/jb/usr/bin:/var/jb/bin:/var/jb/usr/sbin:/var/jb/sbin:$PATH
-killall -9 appstored itunesstored installd 2>/dev/null
+
+case "$1" in
+    remove|purge)
+        # drop ShelfHooks out of the store daemons
+        killall -9 appstored itunesstored installd 2>/dev/null
+        rm -f /var/tmp/shelfhooks.log
+
+        # purge also wipes config (incl. the GitHub token), queue state and logs
+        if [ "$1" = "purge" ]; then
+            rm -rf /var/jb/var/mobile/Library/Shelf
+        fi
+
+        # ShelfConfirm is still loaded in SpringBoard until a respring
+        if [ -n "$CYDIA" ]; then
+            echo "finish:respring" >&${CYDIA%% *}
+        fi
+        ;;
+esac
 exit 0

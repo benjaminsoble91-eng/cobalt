@@ -1,15 +1,48 @@
 #!/var/jb/bin/sh
+# Shelf postinst. Args: configure <old-version>
 # dpkg's PATH isn't guaranteed to include the rootless prefix (launchctl/killall live there)
 export PATH=/var/jb/usr/bin:/var/jb/bin:/var/jb/usr/sbin:/var/jb/sbin:$PATH
-mkdir -p /var/jb/var/mobile/Library/Shelf/work
-chown -R 501:501 /var/jb/var/mobile/Library/Shelf
+
+SHELF=/var/jb/var/mobile/Library/Shelf
+PLIST=/var/jb/Library/LaunchDaemons/com.mymculture.shelfd.plist
+OLD_PLIST=/var/jb/Library/LaunchDaemons/com.shelf.shelfd.plist
+
+[ "$1" = "configure" ] || exit 0
+
+# 1.7.2 and earlier ran the daemon as com.shelf.shelfd. Make sure that job is gone so two
+# copies of shelfd never run at once (dpkg already removed its plist during the upgrade).
+[ -f "$OLD_PLIST" ] && launchctl unload "$OLD_PLIST" 2>/dev/null
+launchctl remove com.shelf.shelfd 2>/dev/null
+
+# data dir, owned by mobile (shelfd runs as mobile)
+mkdir -p "$SHELF/work"
+touch "$SHELF/shelfd.err"
+chown -R 501:501 "$SHELF"
+# config.plist holds the GitHub token: owner-only
+[ -f "$SHELF/config.plist" ] && chmod 600 "$SHELF/config.plist"
+
 chmod 755 /var/jb/usr/libexec/shelfd /var/jb/usr/bin/shelfctl
-launchctl unload /var/jb/Library/LaunchDaemons/com.shelf.shelfd.plist 2>/dev/null
-launchctl load /var/jb/Library/LaunchDaemons/com.shelf.shelfd.plist
+
+# hook log is written from appstored/itunesstored/installd, so it stays world-writable
+rm -f /var/tmp/shelfhooks.log
+touch /var/tmp/shelfhooks.log
+chmod 666 /var/tmp/shelfhooks.log
+
+# (re)start the daemon
+launchctl unload "$PLIST" 2>/dev/null
+launchctl load "$PLIST"
+
 # restart the store daemons so ShelfHooks gets injected
-rm -f /var/tmp/shelfhooks.log; touch /var/tmp/shelfhooks.log; chmod 666 /var/tmp/shelfhooks.log
 killall -9 appstored itunesstored installd 2>/dev/null
-# respring so the auto-confirm hook loads into SpringBoard
-killall -9 SpringBoard 2>/dev/null
+
+# ShelfConfirm lives in SpringBoard, so it needs a respring.
+# Let the package manager do it at the end of the whole transaction
+# instead of killing SpringBoard out from under it.
+if [ -n "$CYDIA" ]; then
+    echo "finish:respring" >&${CYDIA%% *}
+else
+    echo "Shelf: respring to finish (sbreload)."
+fi
+
 echo "Shelf installed. Open Settings > Shelf to connect your GitHub repo."
 exit 0

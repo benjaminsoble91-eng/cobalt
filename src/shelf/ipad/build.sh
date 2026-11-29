@@ -27,11 +27,11 @@ cp -R $PB $J/Library/PreferenceBundles/
 cp prefs/entry.plist $J/Library/PreferenceLoader/Preferences/ShelfPrefs.plist
 mkdir -p $R/DEBIAN $J/usr/libexec $J/usr/bin $J/Library/LaunchDaemons $J/Library/MobileSubstrate/DynamicLibraries $J/usr/share/shelf
 cp layout/DEBIAN/* $R/DEBIAN/
-cp layout/Library/LaunchDaemons/com.shelf.shelfd.plist $J/Library/LaunchDaemons/
+cp layout/Library/LaunchDaemons/com.mymculture.shelfd.plist $J/Library/LaunchDaemons/
 cp $OUT/shelfd $J/usr/libexec/; cp $OUT/shelfctl $J/usr/bin/
 cp $OUT/ShelfHooks.dylib hooks/ShelfHooks.plist $J/Library/MobileSubstrate/DynamicLibraries/
 cp $OUT/ShelfConfirm.dylib hooks/ShelfConfirm.plist $J/Library/MobileSubstrate/DynamicLibraries/
-[ -f icon.png ] && cp icon.png $J/usr/share/shelf/icon.png || sed -i '/^Icon:/d' $R/DEBIAN/control
+[ -f icon.png ] && cp icon.png $J/usr/share/shelf/icon.png || { grep -v '^Icon:' $R/DEBIAN/control > $R/DEBIAN/control.tmp && mv $R/DEBIAN/control.tmp $R/DEBIAN/control; }
 VER=$(grep '^Version:' $R/DEBIAN/control | cut -d' ' -f2)
 SIZE=$(du -sk $J | cut -f1); echo "Installed-Size: $SIZE" >> $R/DEBIAN/control
 dpkg-deb -Zxz --root-owner-group -b $R $OUT/com.mymculture.shelf_${VER}_iphoneos-arm64.deb >/dev/null
