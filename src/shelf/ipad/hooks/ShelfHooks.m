@@ -77,48 +77,13 @@ static BOOL IsWatchBundle(id bundle) {
     return NO;
 }
 
-static NSString *BundlePath(id bundle) {
-    @try {
-        id url = [bundle respondsToSelector:@selector(bundleURL)] ? [bundle valueForKey:@"bundleURL"] : nil;
-        return [url isKindOfClass:NSURL.class] ? [url path] : nil;
-    } @catch (__unused id e) { return nil; }
-}
-
-// The real blocker (MIInstallerErrorDomain 92): iOS 15 finds the Watch app in
-// com.apple.WatchPlaceholder/WatchApp.app (and Watch/*.app) and rejects it because its Info.plist
-// has no WKWatchKitApp (or WKApplication) key set to true — newer apps dropped that key. installd
-// reads the plist as a file, so neutering validation methods can't help. We add the key back in
-// the staging copy so the check passes. This changes a file inside the signed bundle, which breaks
-// the code-signature seal — so _validateBundle (resource validation) is forced to pass too (see
-// HookInstalldClass). We only decrypt these apps, never launch them, so a broken seal is harmless.
-static void PatchWatchPlists(id bundle) {
-    NSString *p = BundlePath(bundle);
-    if (![p containsString:@"installd.staging"] || ![p hasSuffix:@".app"]) return;
-    static NSMutableSet *done; static dispatch_once_t o; dispatch_once(&o, ^{ done = [NSMutableSet set]; });
-    @synchronized (done) { if ([done containsObject:p]) return; [done addObject:p]; }
-    NSFileManager *fm = NSFileManager.defaultManager;
-    for (NSString *sub in @[ @"Watch", @"com.apple.WatchPlaceholder" ]) {
-        NSString *dir = [p stringByAppendingPathComponent:sub];
-        for (NSString *name in [fm contentsOfDirectoryAtPath:dir error:nil] ?: @[]) {
-            if (![name hasSuffix:@".app"]) continue;
-            NSString *plist = [[dir stringByAppendingPathComponent:name] stringByAppendingPathComponent:@"Info.plist"];
-            NSMutableDictionary *d = [NSMutableDictionary dictionaryWithContentsOfFile:plist];
-            if (!d) continue;
-            if ([d[@"WKWatchKitApp"] boolValue]) continue;   // already set
-            d[@"WKWatchKitApp"] = @YES;
-            if ([d writeToFile:plist atomically:YES]) HLog(@"patched WKWatchKitApp into %@/%@/Info.plist", sub, name);
-            else HLog(@"couldn't patch %@/%@/Info.plist", sub, name);
-        }
-    }
-}
-
-// We leave the main app exactly as Apple signed it, but the Watch placeholder's Info.plist gets
-// the WKWatchKitApp key added (PatchWatchPlists) so iOS 15 stops rejecting the Watch app; Watch
-// validation methods are neutered (IsWatchValidation) and resource validation is forced to pass
-// so the seal change from the patch doesn't fail the install.
+// We leave the main app exactly as Apple signed it. Rather than feed installd a fake WatchKit app
+// one check at a time (add WKWatchKitApp -> it then wants an extension -> ... a losing game), we
+// make installd see NO watch app at all: its watch accessors/discovery return empty (IsWatchNuller
+// below), so none of the watch validation paths (errors 85/92/96) ever run. Watch validation
+// methods are also neutered as a backstop.
 
 static BOOL Shelf_osCheck(id self, SEL _cmd, IMP orig, void *a, void *b, void *c, void *d) {
-    @try { PatchWatchPlists(self); } @catch (__unused id e) {}
     // The main app's OS check is forced YES (so an iOS-27 app installs on iOS 15). A real Apple
     // Watch bundle keeps its real answer, so installd marks it not-applicable and skips it rather
     // than trying to install a watchOS-10 app this device can't run.
@@ -173,6 +138,18 @@ static BOOL IsResourceValidation(NSString *sel) {
     return [sel.lowercaseString hasPrefix:@"_validatebundle:validatingresources:"];
 }
 
+// installd's accessors/discovery for the embedded Watch app. Forcing these to return empty
+// (nil for object results, NO for BOOL results) makes installd believe the app has no watch
+// content, so it never runs the watch-install checks that fail on a modern watch app
+// (MIInstallerErrorDomain 85 "no placeholder", 92 "not a WatchKit 2 app", 96 "no extension").
+static BOOL IsWatchNuller(NSString *sel) {
+    NSString *s = sel.lowercaseString;
+    return [s isEqualToString:@"embeddedwatchapp"] ||
+           [s hasPrefix:@"_discoverwatchapp"] ||
+           [s hasPrefix:@"watchkitv2appbundle"] ||
+           [s hasPrefix:@"watchkitappbundle"];
+}
+
 static BOOL gInstalldHooked;
 static os_unfair_lock gHookLock = OS_UNFAIR_LOCK_INIT;
 
@@ -220,6 +197,28 @@ static void HookInstalldClass(Class cls) {
             });
             method_setImplementation(ms[i], imp);
             HLog(@"hooked (pass) %@ -%@", NSStringFromClass(cls), name);
+            __atomic_store_n(&gInstalldHooked, YES, __ATOMIC_RELEASE);
+        } else if (IsWatchNuller(name)) {
+            // Return empty so installd sees no watch app. Object-returning accessors get nil;
+            // BOOL-returning ones get NO. Args are ignored (safe on arm64), and any NSError**
+            // out-param is left as the caller set it (nil) — "no watch app, no error".
+            SEL sel = method_getName(ms[i]);
+            IMP imp;
+            if (returnsBool) {
+                imp = imp_implementationWithBlock(^BOOL(__unused id self) {
+                    static int wn = 0; if (wn++ < 20) HLog(@"watch-nuller -> NO -%@", NSStringFromSelector(sel));
+                    return NO;
+                });
+            } else if (types && types[0] == '@') {
+                imp = imp_implementationWithBlock(^id(__unused id self) {
+                    static int wn = 0; if (wn++ < 20) HLog(@"watch-nuller -> nil -%@", NSStringFromSelector(sel));
+                    return nil;
+                });
+            } else {
+                continue;   // not an object/BOOL accessor; don't touch it
+            }
+            method_setImplementation(ms[i], imp);
+            HLog(@"hooked (nil/NO) %@ -%@", NSStringFromClass(cls), name);
             __atomic_store_n(&gInstalldHooked, YES, __ATOMIC_RELEASE);
         } else if (IsResourceValidation(name) && returnsBool) {
             // Let installd do all its real work (staging, online auth, trust cache) by CALLING the
