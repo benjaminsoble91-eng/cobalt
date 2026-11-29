@@ -6,9 +6,13 @@
 #define SH_LOG         SH_ROOT @"/shelfd.log"
 #define SH_WORK        SH_ROOT @"/work"
 #define SH_KICK_NOTIFY "com.shelf.shelfd.kick"
-#define SH_VERSION     @"1.5"
+#define SH_VERSION     @"1.5.1"
 
 void SHLog(NSString *fmt, ...) NS_FORMAT_FUNCTION(1, 2);
+
+// What shelfd is doing right now (for the stall watchdog); nil when idle.
+void SHStep(NSString *step);
+NSString *SHCurrentStep(NSTimeInterval *secondsOnIt);
 
 // ---------- config ----------
 @interface SHConfig : NSObject

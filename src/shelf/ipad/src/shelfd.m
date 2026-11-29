@@ -9,6 +9,7 @@
 #import "SHDecrypt.h"
 #import "SHStore.h"
 #include <notify.h>
+#include <sys/resource.h>
 #include <sys/mount.h>
 #include <sys/sysctl.h>
 #include <signal.h>
@@ -151,6 +152,25 @@ static void ReportLastDeath(void) {
 
 // Background daemons get a small memory cap; ask for more (works when allowed, harmless if not).
 extern int memorystatus_control(uint32_t command, int32_t pid, uint32_t flags, void *buffer, size_t buffersize);
+// Stall watchdog: logs what shelfd is stuck on every 2 minutes, and if one step runs past
+// 25 minutes it exits so launchd restarts it; the crash-loop guard then skips that app.
+static void StartWatchdog(void) {
+    static dispatch_source_t t;
+    t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_queue_create("shelf.watchdog", NULL));
+    dispatch_source_set_timer(t, dispatch_time(DISPATCH_TIME_NOW, 120 * NSEC_PER_SEC), 120 * NSEC_PER_SEC, 5 * NSEC_PER_SEC);
+    dispatch_source_set_event_handler(t, ^{
+        NSTimeInterval secs = 0;
+        NSString *step = SHCurrentStep(&secs);
+        if (!step || secs < 110) return;
+        SHLog(@"  still on: %@ (%.0f min)", step, secs / 60);
+        if (secs > 25 * 60) {
+            SHLog(@"  stuck on %@ for 25 min, restarting shelfd (this app gets skipped after 2 tries)", step);
+            _exit(3);
+        }
+    });
+    dispatch_resume(t);
+}
+
 static void RaiseMemoryLimit(void) {
     int r = memorystatus_control(6 /* MEMORYSTATUS_CMD_SET_JETSAM_TASK_LIMIT */, getpid(), 2048, NULL, 0);
     if (r != 0) memorystatus_control(5 /* SET_JETSAM_HIGH_WATER_MARK */, getpid(), 2048, NULL, 0);
@@ -183,6 +203,7 @@ static NSString *Stock(NSString *adamId) {
     BOOL wasInstalled = SHInstalledPath(bundleId, &beforeVersion) != nil;
 
     SetStatus(adamId, name, @"working", @"Downloading on the iPad");
+    SHStep(@"waiting for the App Store install");   // has its own 20 min timeout
     NSError *err = nil;
     // New to the shelf: any installed copy will do (an app's own version string often differs
     // from the App Store's, e.g. LinkedIn 2026.1119.0824 vs 9.1.592). Updating: wait for a change.
@@ -224,6 +245,7 @@ static NSString *Stock(NSString *adamId) {
     NSString *ipaName = [NSString stringWithFormat:@"%@_%@.ipa", safe, ver];
     NSString *ipa = [work stringByAppendingPathComponent:ipaName];
     NSString *out = nil;
+    SHStep(@"zipping the IPA");
     int rc = SHRun(@[ @"zip", @"-qry", ipaName, @"Payload" ], work, &out);
     if (rc != 0) return [NSString stringWithFormat:@"zip failed (%d): %@", rc, out];
     unsigned long long ipaSize = [[NSFileManager.defaultManager attributesOfItemAtPath:ipa error:nil] fileSize];
@@ -232,6 +254,7 @@ static NSString *Stock(NSString *adamId) {
     SetStatus(adamId, name, @"working", [NSString stringWithFormat:@"Uploading (%.0f MB)", ipaSize / 1e6]);
     NSDictionary *rel = [gGH releaseForTag:[@"app-" stringByAppendingString:adamId] create:YES title:name];
     if (!rel) return @"Couldn't create the GitHub release (token needs Contents: read & write)";
+    SHStep(@"uploading to GitHub");
     NSDictionary *asset = [gGH uploadAsset:ipa name:ipaName toRelease:rel];
     if (!asset) return @"Upload to GitHub failed";
 
@@ -291,6 +314,7 @@ static void ProcessQueue(void) {
         } else {
             @try { fail = Stock(adamId); }
             @catch (id e) { fail = [NSString stringWithFormat:@"crashed: %@", e]; }
+            SHStep(nil);
         }
         EndAttempt();
         // Stock only cleans its work dir on success; a failed decrypt/zip/upload left a copy of the
@@ -368,6 +392,9 @@ int main(int argc, char **argv) {
         [NSFileManager.defaultManager createDirectoryAtPath:SH_WORK withIntermediateDirectories:YES attributes:nil error:nil];
         SHLog(@"shelfd %@ starting (uid %d)", SH_VERSION, getuid());
         RaiseMemoryLimit();
+        // background daemons get throttled disk I/O; copying a big app could crawl for ages
+        setiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_PROCESS, IOPOL_IMPORTANT);
+        StartWatchdog();
         ReportLastDeath();
         UndoAttemptOnTerm();
         gWake = dispatch_semaphore_create(0);
