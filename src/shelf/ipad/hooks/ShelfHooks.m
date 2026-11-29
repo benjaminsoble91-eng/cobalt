@@ -182,6 +182,22 @@ static BOOL ArgsFitForwarder(Method m) {
     return YES;
 }
 
+// Force one watch validation method to pass. We don't call the original and don't read any args,
+// so the block needs no forwarder: imp_implementationWithBlock hands it (self, <args>) with _cmd
+// dropped, and ignoring the trailing args is safe on arm64. The NSError** out param is left as the
+// caller set it (nil) — callers only read it when the result is NO.
+static void HookWatchValidationPass(Class cls, Method m) {
+    SEL sel = method_getName(m);
+    IMP imp = imp_implementationWithBlock(^BOOL(__unused id self) {
+        static int wv = 0;
+        if (wv++ < 20) HLog(@"watch-validation forced pass -%@", NSStringFromSelector(sel));
+        return YES;
+    });
+    method_setImplementation(m, imp);
+    HLog(@"hooked (pass) %@ -%@", NSStringFromClass(cls), NSStringFromSelector(sel));
+    __atomic_store_n(&gInstalldHooked, YES, __ATOMIC_RELEASE);
+}
+
 // Install the IsWatchKind override on one method (see IsWatchKind above).
 static void HookWatchKind(Class cls, Method m) {
     NSString *name = NSStringFromSelector(method_getName(m));
@@ -227,19 +243,7 @@ static void HookInstalldClass(Class cls) {
             HLog(@"hooked %@ -%@", NSStringFromClass(cls), name);
             __atomic_store_n(&gInstalldHooked, YES, __ATOMIC_RELEASE);
         } else if (IsWatchValidation(name) && returnsBool) {
-            // Force watch validation to pass. We don't call the original and don't read any args,
-            // so the block needs no forwarder: imp_implementationWithBlock hands it (self, <args>)
-            // with _cmd dropped, and ignoring the trailing args is safe on arm64. The NSError** out
-            // param is left as the caller set it (nil) — callers only read it when the result is NO.
-            SEL sel = method_getName(ms[i]);
-            IMP imp = imp_implementationWithBlock(^BOOL(__unused id self) {
-                static int wv = 0;
-                if (wv++ < 20) HLog(@"watch-validation forced pass -%@", NSStringFromSelector(sel));
-                return YES;
-            });
-            method_setImplementation(ms[i], imp);
-            HLog(@"hooked (pass) %@ -%@", NSStringFromClass(cls), name);
-            __atomic_store_n(&gInstalldHooked, YES, __ATOMIC_RELEASE);
+            HookWatchValidationPass(cls, ms[i]);
         } else if (IsWatchKind(name) && returnsBool && method_getNumberOfArguments(ms[i]) == 2) {
             HookWatchKind(cls, ms[i]);
         } else if (IsWatchNuller(name)) {
@@ -321,6 +325,25 @@ static void TryHookInstalld(void) {
         for (NSString *name in @[ @"MIBundle", @"MIExecutableBundle", @"MIAppBundle" ]) {
             Class c = NSClassFromString(name);
             if (c) HookInstalldClass(c);
+        }
+        // installd's Watch-app validation lives on MIInstallableBundle (_isValidWatchKitApp:...,
+        // _verifyAppExtensions:inWatchKit2App:..., _performWatchVerificationForSigningInfo:...,
+        // _performCompanionWatchAppValidationForWatchApp:..., _validateCompanionAppStateInWatchKitApp:...),
+        // which the loop above never covered, so the "neutered watch validation" backstop wasn't
+        // actually on. That's where error 96 ("No WatchKit extension found") and error 42 (the
+        // Watch placeholder's WatchWidgetExtension.appex missing NSExtensionPrincipalClass) came
+        // from. Only the watch-validation pass goes on this class: its OS checks and the main app's
+        // own resource validation keep their real behaviour.
+        Class ic = NSClassFromString(@"MIInstallableBundle");
+        if (ic) {
+            unsigned inn = 0; Method *ims = class_copyMethodList(ic, &inn);
+            for (unsigned i = 0; i < inn; i++) {
+                NSString *nm = NSStringFromSelector(method_getName(ims[i]));
+                const char *ty = method_getTypeEncoding(ims[i]);
+                if (IsWatchValidation(nm) && ty && (ty[0] == 'B' || ty[0] == 'c'))
+                    HookWatchValidationPass(ic, ims[i]);
+            }
+            free(ims);
         }
         // The Watch placeholder is an MIEmbeddedWatchBundle. If it overrides the watch-kind
         // getters, hook those overrides too (only those: the other hooks stay on the base classes).
