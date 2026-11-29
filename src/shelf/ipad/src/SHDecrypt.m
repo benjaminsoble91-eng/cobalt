@@ -15,6 +15,14 @@
 #include <signal.h>
 #include <mach-o/dyld.h>
 extern char **environ;
+#include <mach/mach.h>
+// mach_vm.h is marked unsupported in the iOS SDK; these are exported by libsystem_kernel.
+extern kern_return_t mach_vm_read_overwrite(vm_map_t, mach_vm_address_t, mach_vm_size_t, mach_vm_address_t, mach_vm_size_t *);
+extern kern_return_t mach_vm_region(vm_map_t, mach_vm_address_t *, mach_vm_size_t *, vm_region_flavor_t,
+                                    vm_region_info_t, mach_msg_type_number_t *, mach_port_t *);
+#ifndef POSIX_SPAWN_START_SUSPENDED
+#define POSIX_SPAWN_START_SUSPENDED 0x0080
+#endif
 
 // Exported by libsystem_kernel; declared here because it isn't in the public headers.
 extern int mremap_encrypted(void *addr, size_t len, uint32_t cryptid, uint32_t cputype, uint32_t cpusubtype);
@@ -73,7 +81,72 @@ static int SHPickSlice(SHSlice *s, int n) {
 // (background daemons get killed by iOS for holding big buffers).
 // *wasEncrypted tells the caller whether anything needed decrypting.
 #define SH_COPY_CHUNK  (4u << 20)
-#define SH_CRYPT_CHUNK (16u << 20)
+#define SH_CRYPT_CHUNK (2u << 20)   // small windows so the helper can report steady progress
+
+// Set in the decrypt helper: called after each decrypted window (bytes done, bytes total).
+static void (*gDecryptProgress)(uint64_t done, uint64_t total);
+
+// Second decrypt method, for binaries FairPlay won't release through mremap_encrypted.
+// Start the binary SUSPENDED: the kernel execs it and maps its encrypted __TEXT with the FairPlay
+// decrypter attached the same way a real launch does, and it stops before dyld (so no app code
+// and no "needs newer iOS" check). Then read the encrypted range out of that process's memory with
+// task_for_pid + mach_vm_read; each page is decrypted by the kernel as it's read. Executables only
+// (an app's main binary or an .appex); frameworks can't be started on their own.
+static BOOL gUseTaskDump;
+
+static NSError *SHTaskDumpRange(NSString *srcPath, int out, uint64_t cryptoff, uint64_t cryptsize) {
+    posix_spawnattr_t at;
+    if (posix_spawnattr_init(&at) != 0) return SHErr(@"%@: spawnattr failed", srcPath.lastPathComponent);
+    posix_spawnattr_setflags(&at, POSIX_SPAWN_START_SUSPENDED);
+    char *args[] = { (char *)srcPath.fileSystemRepresentation, NULL };
+    pid_t pid = 0;
+    int rc = posix_spawn(&pid, srcPath.fileSystemRepresentation, NULL, &at, args, environ);
+    posix_spawnattr_destroy(&at);
+    if (rc != 0) return SHErr(@"%@: couldn't start it suspended: %s", srcPath.lastPathComponent, strerror(rc));
+
+    NSError *err = nil;
+    mach_port_t task = MACH_PORT_NULL;
+    kern_return_t kr = task_for_pid(mach_task_self(), pid, &task);
+    if (kr != KERN_SUCCESS) {
+        err = SHErr(@"%@: task_for_pid failed (%d)", srcPath.lastPathComponent, kr);
+    } else {
+        // find the main executable's Mach-O header (dyld is MH_DYLINKER, so filter on MH_EXECUTE)
+        mach_vm_address_t addr = 0, base = 0;
+        for (int guard = 0; guard < 4096 && !base; guard++) {
+            mach_vm_size_t size = 0;
+            vm_region_basic_info_data_64_t info;
+            mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64;
+            mach_port_t obj = MACH_PORT_NULL;
+            if (mach_vm_region(task, &addr, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &cnt, &obj) != KERN_SUCCESS) break;
+            struct mach_header_64 h; mach_vm_size_t got = 0;
+            if ((info.protection & VM_PROT_READ) &&
+                mach_vm_read_overwrite(task, addr, sizeof h, (mach_vm_address_t)&h, &got) == KERN_SUCCESS &&
+                got == sizeof h && h.magic == MH_MAGIC_64 && h.filetype == MH_EXECUTE)
+                base = addr;
+            addr += size;
+        }
+        if (!base) err = SHErr(@"%@: couldn't find its image in the suspended process", srcPath.lastPathComponent);
+        else {
+            void *buf = malloc(SH_CRYPT_CHUNK);
+            for (uint64_t done = 0; done < cryptsize && !err; ) {
+                uint64_t len = MIN((uint64_t)SH_CRYPT_CHUNK, cryptsize - done);
+                mach_vm_size_t got = 0;
+                kr = mach_vm_read_overwrite(task, base + cryptoff + done, len, (mach_vm_address_t)buf, &got);
+                if (kr != KERN_SUCCESS || got != len) { err = SHErr(@"%@: reading decrypted pages failed (%d)", srcPath.lastPathComponent, kr); break; }
+                if (pwrite(out, buf, (size_t)len, (off_t)(cryptoff + done)) != (ssize_t)len) {
+                    err = SHErr(@"%@: write failed: %s", srcPath.lastPathComponent, strerror(errno)); break;
+                }
+                done += len;
+                if (gDecryptProgress) gDecryptProgress(done, cryptsize);
+            }
+            free(buf);
+        }
+        mach_port_deallocate(mach_task_self(), task);
+    }
+    kill(pid, SIGKILL);
+    for (int i = 0; i < 30; i++) { if (waitpid(pid, NULL, WNOHANG) != 0) break; usleep(100000); }
+    return err;
+}
 
 static NSError *SHDecryptFile(NSString *srcPath, NSString *dstPath, BOOL *wasEncrypted) {
     *wasEncrypted = NO;
@@ -139,6 +212,16 @@ static NSError *SHDecryptFile(NSString *srcPath, NSString *dstPath, BOOL *wasEnc
     // mremap_encrypted can hang indefinitely on extension binaries that iOS never launched
     // (the kernel doesn't have their FairPlay keys cached). Run it on a worker thread with
     // a timeout; if it stalls, skip the binary rather than blocking the whole queue.
+    if (encrypted && gUseTaskDump) {
+        NSError *de = SHTaskDumpRange(srcPath, out, enc.cryptoff, enc.cryptsize);
+        if (de) { close(out); close(fd); unlink(tmp.fileSystemRepresentation); return de; }
+        uint32_t zero = 0;
+        pwrite(out, &zero, sizeof zero, encCmdOffset + (off_t)offsetof(struct encryption_info_command_64, cryptid));
+        close(out); close(fd);
+        if (rename(tmp.fileSystemRepresentation, dstPath.fileSystemRepresentation) != 0)
+            return SHErr(@"rename %@: %s", dstPath.lastPathComponent, strerror(errno));
+        return nil;
+    }
     if (encrypted) {
         long pg = getpagesize();
         __block NSError *cryptErr = nil;
@@ -184,6 +267,7 @@ static NSError *SHDecryptFile(NSString *srcPath, NSString *dstPath, BOOL *wasEnc
                 return SHErr(@"%@: write failed: %s", srcPath.lastPathComponent, strerror(errno));
             }
             done += len;
+            if (gDecryptProgress) gDecryptProgress(done, enc.cryptsize);
         }
         // 3. mark it decrypted
         uint32_t zero = 0;
@@ -198,68 +282,16 @@ static NSError *SHDecryptFile(NSString *srcPath, NSString *dstPath, BOOL *wasEnc
 
 #pragma mark - isolated decrypt (one child process per binary)
 
-// "iOS 16.0" from the arm64 slice's LC_BUILD_VERSION / LC_VERSION_MIN_IPHONEOS, or nil.
-static NSString *SHMinOS(NSString *path) {
-    int fd = open(path.fileSystemRepresentation, O_RDONLY);
-    if (fd < 0) return nil;
-    struct stat st; fstat(fd, &st);
-    SHSlice sl[16]; int n = SHSlices(fd, st.st_size, sl, 16);
-    int pick = n ? SHPickSlice(sl, n) : -1;
-    NSString *res = nil;
-    struct mach_header_64 mh;
-    if (pick >= 0 && pread(fd, &mh, sizeof mh, (off_t)sl[pick].offset) == sizeof mh && mh.magic == MH_MAGIC_64 && mh.sizeofcmds < (4u << 20)) {
-        NSMutableData *cmds = [NSMutableData dataWithLength:mh.sizeofcmds];
-        if (pread(fd, cmds.mutableBytes, mh.sizeofcmds, (off_t)(sl[pick].offset + sizeof mh)) == (ssize_t)mh.sizeofcmds) {
-            uint8_t *p = cmds.mutableBytes, *e = p + cmds.length;
-            for (uint32_t i = 0; i < mh.ncmds && p + sizeof(struct load_command) <= e; i++) {
-                struct load_command *lc = (struct load_command *)p;
-                if (lc->cmdsize == 0 || p + lc->cmdsize > e) break;
-                uint32_t v = 0;
-                if (lc->cmd == LC_BUILD_VERSION && lc->cmdsize >= sizeof(struct build_version_command))
-                    v = ((struct build_version_command *)p)->minos;
-                else if (lc->cmd == LC_VERSION_MIN_IPHONEOS && lc->cmdsize >= sizeof(struct version_min_command))
-                    v = ((struct version_min_command *)p)->version;
-                if (v) { res = [NSString stringWithFormat:@"iOS %u.%u", v >> 16, (v >> 8) & 0xff]; break; }
-                p += lc->cmdsize;
-            }
-        }
-    }
-    close(fd);
-    return res;
+static void HelperProgress(uint64_t done, uint64_t total) {
+    char line[64];
+    int n = snprintf(line, sizeof line, "P %llu %llu\n", (unsigned long long)done, (unsigned long long)total);
+    if (n > 0) write(STDERR_FILENO, line, (size_t)n);
 }
 
-#ifndef POSIX_SPAWN_START_SUSPENDED
-#define POSIX_SPAWN_START_SUSPENDED 0x0080
-#endif
-
-// Shelf installs the newest builds (the iOS 99 spoof), so these apps can't actually run on the
-// iPad, and FairPlay may never have loaded their keys, which leaves the decrypt waiting forever.
-// Starting the binary SUSPENDED makes the kernel exec it (FairPlay sets up its keys there) while
-// stopping before dyld, i.e. before the "needs a newer iOS" check or any app code. We kill it
-// right away. If the spawn is refused we just go on and try the decrypt anyway.
-static void PrimeFairPlay(const char *bin) {
-    posix_spawnattr_t at;
-    if (posix_spawnattr_init(&at) != 0) return;
-    posix_spawnattr_setflags(&at, POSIX_SPAWN_START_SUSPENDED);
-    char *args[] = { (char *)bin, NULL };
-    pid_t pid = 0;
-    int rc = posix_spawn(&pid, bin, NULL, &at, args, environ);
-    posix_spawnattr_destroy(&at);
-    if (rc != 0 || pid <= 0) {
-        SHLog(@"  couldn't start %s frozen (%s), decrypting anyway", strrchr(bin, '/') ? strrchr(bin, '/') + 1 : bin, strerror(rc));
-        return;
-    }
-    usleep(300000);                       // let exec finish setting up the encrypted mappings
-    kill(pid, SIGKILL);
-    for (int i = 0; i < 30; i++) {        // reap it, but never hang on it
-        if (waitpid(pid, NULL, WNOHANG) != 0) break;
-        usleep(100000);
-    }
-}
-
-int SHDecryptOneMain(const char *src, const char *dst) {
+int SHDecryptOneMain(const char *src, const char *dst, int taskDump) {
+    gDecryptProgress = HelperProgress;
+    gUseTaskDump = taskDump != 0;
     @autoreleasepool {
-        PrimeFairPlay(src);
         BOOL enc = NO;
         NSError *e = SHDecryptFile(@(src), @(dst), &enc);
         if (e) { fprintf(stderr, "%s", e.localizedDescription.UTF8String ?: "decrypt failed"); return 1; }
@@ -281,8 +313,38 @@ static void ReapStrayHelpers(void) {
 // in the kernel. A timeout around the syscall can't catch it, and a thread stuck in the fault can
 // hold VM locks the next mmap needs. In a child, a hang costs only the child: we SIGKILL it,
 // report "timed out", and SHDecryptBundle strips that extension and carries on.
-static NSError *SHDecryptFileIsolated(NSString *src, NSString *dst, BOOL *wasEncrypted, int timeoutSec) {
-    *wasEncrypted = NO;
+// Quick check: Mach-O or fat binary? Everything else (images, plists, fonts) skips the helper.
+static BOOL SHLooksMachO(NSString *path) {
+    int fd = open(path.fileSystemRepresentation, O_RDONLY);
+    if (fd < 0) return NO;
+    uint32_t m = 0;
+    BOOL ok = pread(fd, &m, sizeof m, 0) == sizeof m;
+    close(fd);
+    return ok && (m == MH_MAGIC_64 || m == MH_CIGAM_64 || m == FAT_MAGIC || m == FAT_CIGAM ||
+                  m == FAT_MAGIC_64 || m == FAT_CIGAM_64);
+}
+
+// MH_EXECUTE in the slice we'd decrypt (main binary or .appex); frameworks/dylibs can't be started.
+static BOOL SHIsExecutable(NSString *path) {
+    int fd = open(path.fileSystemRepresentation, O_RDONLY);
+    if (fd < 0) return NO;
+    struct stat st; fstat(fd, &st);
+    SHSlice sl[16]; int n = SHSlices(fd, st.st_size, sl, 16);
+    int pick = n ? SHPickSlice(sl, n) : -1;
+    struct mach_header_64 mh;
+    BOOL exe = pick >= 0 && pread(fd, &mh, sizeof mh, (off_t)sl[pick].offset) == sizeof mh &&
+               mh.magic == MH_MAGIC_64 && mh.filetype == MH_EXECUTE;
+    close(fd);
+    return exe;
+}
+
+// Runs one decrypt in a helper process and kills it only when it STALLS: no progress for
+// `stallSec`. A slow decrypt of a big binary keeps going; a FairPlay hang (no pages coming back)
+// is killed after stallSec. *mb / *secs report how much was decrypted and how long it took.
+static NSError *SHDecryptFileIsolated(NSString *src, NSString *dst, BOOL *wasEncrypted, int stallSec,
+                                      double *mb, double *secs, BOOL taskDump) {
+    *wasEncrypted = NO; if (mb) *mb = 0; if (secs) *secs = 0;
+    if (!SHLooksMachO(src)) return SHDecryptFile(src, dst, wasEncrypted);   // not a binary: plain copy path
     if (!gStrayHelpers) gStrayHelpers = [NSMutableArray array];
     ReapStrayHelpers();
 
@@ -296,7 +358,7 @@ static NSError *SHDecryptFileIsolated(NSString *src, NSString *dst, BOOL *wasEnc
     posix_spawn_file_actions_adddup2(&fa, fds[1], STDERR_FILENO);
     posix_spawn_file_actions_addclose(&fa, fds[0]);
     posix_spawn_file_actions_addclose(&fa, fds[1]);
-    char *args[] = { exe, (char *)"--decrypt-one",
+    char *args[] = { exe, taskDump ? (char *)"--dump-one" : (char *)"--decrypt-one",
                      (char *)src.fileSystemRepresentation, (char *)dst.fileSystemRepresentation, NULL };
     pid_t pid = 0;
     int rc = posix_spawn(&pid, exe, &fa, NULL, args, environ);
@@ -305,32 +367,60 @@ static NSError *SHDecryptFileIsolated(NSString *src, NSString *dst, BOOL *wasEnc
     if (rc != 0) { close(fds[0]); return SHErr(@"%@: couldn't start the decrypt helper: %s", src.lastPathComponent, strerror(rc)); }
 
     fcntl(fds[0], F_SETFL, O_NONBLOCK);
-    NSMutableData *errOut = [NSMutableData data];
+    NSMutableData *raw = [NSMutableData data];          // everything the helper wrote
+    NSMutableString *errText = [NSMutableString string]; // non-progress lines = its error message
+    NSUInteger parsed = 0;
+    unsigned long long done = 0, total = 0;
     char b[512]; ssize_t r;
     int status = 0;
     BOOL exited = NO;
-    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:timeoutSec];
+    NSDate *start = [NSDate date], *lastProgress = start;
     for (;;) {
-        while ((r = read(fds[0], b, sizeof b)) > 0) [errOut appendBytes:b length:(NSUInteger)r];
+        while ((r = read(fds[0], b, sizeof b)) > 0) [raw appendBytes:b length:(NSUInteger)r];
+        // parse complete lines since last time
+        const char *bytes = raw.bytes;
+        NSUInteger len = raw.length, i = parsed;
+        while (i < len) {
+            const char *nl = memchr(bytes + i, '\n', len - i);
+            if (!nl) break;
+            NSUInteger L = (NSUInteger)(nl - (bytes + i));
+            if (L > 2 && bytes[i] == 'P' && bytes[i + 1] == ' ') {
+                unsigned long long d = 0, t = 0;
+                char tmp[64]; NSUInteger cl = MIN(L, sizeof tmp - 1);
+                memcpy(tmp, bytes + i, cl); tmp[cl] = 0;
+                if (sscanf(tmp, "P %llu %llu", &d, &t) == 2 && d > done) { done = d; total = t; lastProgress = [NSDate date]; }
+            } else if (L) {
+                [errText appendString:[[NSString alloc] initWithBytes:bytes + i length:L encoding:NSUTF8StringEncoding] ?: @""];
+            }
+            i += L + 1;
+        }
+        parsed = i;
         pid_t w = waitpid(pid, &status, WNOHANG);
         if (w == pid) { exited = YES; break; }
         if (w < 0 && errno != EINTR) break;
-        if (deadline.timeIntervalSinceNow <= 0) {
+        if (-lastProgress.timeIntervalSinceNow >= stallSec) {
             kill(pid, SIGKILL);
             BOOL reaped = NO;
-            for (int i = 0; i < 20 && !reaped; i++) {          // give it ~2 s, never block on it
+            for (int k = 0; k < 20 && !reaped; k++) {          // give it ~2 s, never block on it
                 if (waitpid(pid, &status, WNOHANG) == pid) reaped = YES; else usleep(100000);
             }
             if (!reaped) [gStrayHelpers addObject:@(pid)];
             close(fds[0]);
             unlink([dst stringByAppendingString:@".shelf-tmp"].fileSystemRepresentation);
-            return SHErr(@"%@: decrypt timed out after %ds (FairPlay never released this binary's keys, usually an extension iOS hasn't launched)",
-                         src.lastPathComponent, timeoutSec);
+            return SHErr(@"%@: decrypt timed out, no progress for %ds (stuck at %.1f of %.1f MB, FairPlay stopped returning pages)",
+                         src.lastPathComponent, stallSec, done / 1e6, total / 1e6);
         }
         usleep(200000);
     }
-    while ((r = read(fds[0], b, sizeof b)) > 0) [errOut appendBytes:b length:(NSUInteger)r];
+    while ((r = read(fds[0], b, sizeof b)) > 0) [raw appendBytes:b length:(NSUInteger)r];
+    // any trailing text without a newline is part of the error message
+    if (raw.length > parsed) {
+        NSString *tail = [[NSString alloc] initWithBytes:(const char *)raw.bytes + parsed length:raw.length - parsed encoding:NSUTF8StringEncoding];
+        if (tail.length && ![tail hasPrefix:@"P "]) [errText appendString:tail];
+    }
     close(fds[0]);
+    if (mb) *mb = total / 1e6;
+    if (secs) *secs = -start.timeIntervalSinceNow;
     if (!exited) return SHErr(@"%@: lost track of the decrypt helper: %s", src.lastPathComponent, strerror(errno));
     if (WIFSIGNALED(status)) {
         unlink([dst stringByAppendingString:@".shelf-tmp"].fileSystemRepresentation);
@@ -339,8 +429,7 @@ static NSError *SHDecryptFileIsolated(NSString *src, NSString *dst, BOOL *wasEnc
     int code = WEXITSTATUS(status);
     if (code == 0) { *wasEncrypted = YES; return nil; }
     if (code == 10) return nil;
-    NSString *msg = [[NSString alloc] initWithData:errOut encoding:NSUTF8StringEncoding];
-    return SHErr(@"%@", msg.length ? msg : [NSString stringWithFormat:@"%@: decrypt helper failed (exit %d)", src.lastPathComponent, code]);
+    return SHErr(@"%@", errText.length ? errText : [NSString stringWithFormat:@"%@: decrypt helper failed (exit %d)", src.lastPathComponent, code]);
 }
 
 NSError *SHDecryptBundle(NSString *installedApp, NSString *outApp, NSUInteger *decryptedCount) {
@@ -391,15 +480,23 @@ NSError *SHDecryptBundle(NSString *installedApp, NSString *outApp, NSUInteger *d
         NSString *src = [installedApp stringByAppendingPathComponent:rel];
         SHStep([@"decrypting " stringByAppendingString:rel]);
         BOOL enc = NO;
-        // Extensions get 60 s (a healthy one decrypts in seconds; a FairPlay hang there is common
-        // and they're optional); the main binary and frameworks get 15 min (they don't hang, but
-        // can be big).
-        int limit = [rel containsString:@".appex/"] ? 60 : 900;
-        NSError *e = SHDecryptFileIsolated(src, dst, &enc, limit);
+        // Killed only when it stops making progress: 60 s for extensions (optional, and where
+        // FairPlay hangs are common), 3 min for the main binary and frameworks. A slow but working
+        // decrypt of a big binary runs to the end.
+        int stall = [rel containsString:@".appex/"] ? 60 : 180;
+        double mb = 0, secs = 0;
+        NSError *e = SHDecryptFileIsolated(src, dst, &enc, stall, &mb, &secs, NO);
+        // mremap_encrypted stalled: read it out of a suspended copy of the binary instead.
+        if (e && [e.localizedDescription containsString:@"timed out"] && SHIsExecutable(src)) {
+            SHLog(@"  %@ stalled the normal way, dumping it from a suspended process instead", rel);
+            NSError *e2 = SHDecryptFileIsolated(src, dst, &enc, stall, &mb, &secs, YES);
+            if (!e2) { e = nil; SHLog(@"  dumped %@ (%.1f MB in %.0fs)", rel, mb, secs); enc = NO; count++; }
+            else e = SHErr(@"%@ / then: %@", e.localizedDescription, e2.localizedDescription);
+        }
         if (e) {
             // Outside an extension: the app can't run without it, so fail the app.
             if (![rel containsString:@".appex/"]) {
-                SHLog(@"  failed %@ [min %@] (%@)", rel, SHMinOS(src) ?: @"?", e.localizedDescription);
+                SHLog(@"  failed %@ (%@)", rel, e.localizedDescription);
                 return e;
             }
             // Extension binary timed out or failed — find which .appex it belongs to and
@@ -407,8 +504,8 @@ NSError *SHDecryptBundle(NSString *installedApp, NSString *outApp, NSUInteger *d
             // binary. The app will work fine without its extensions.
             NSString *desc = e.localizedDescription ?: @"";
             BOOL timedOut = [desc containsString:@"timed out"];
-            SHLog(@"  %@ %@ [min %@] (%@), stripping extension",
-                  timedOut ? @"skipped" : @"failed", rel, SHMinOS(src) ?: @"?", desc);
+            SHLog(@"  %@ %@ (%@), stripping extension",
+                  timedOut ? @"skipped" : @"failed", rel, desc);
             // Walk up the path to find the PlugIns/Foo.appex component
             NSString *extDir = nil;
             NSArray *comps = [rel pathComponents];
@@ -428,7 +525,7 @@ NSError *SHDecryptBundle(NSString *installedApp, NSString *outApp, NSUInteger *d
             }
             continue;
         }
-        if (enc) { count++; SHLog(@"  decrypted %@ [min %@]", rel, SHMinOS(src) ?: @"?"); }
+        if (enc) { count++; SHLog(@"  decrypted %@ (%.1f MB in %.0fs)", rel, mb, secs); }
     }
     if (skippedExts.count)
         SHLog(@"  stripped %lu extension(s) that couldn't be decrypted (app works without them)", (unsigned long)skippedExts.count);

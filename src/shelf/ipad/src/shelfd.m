@@ -179,6 +179,29 @@ static void StartWatchdog(void) {
     dispatch_resume(t);
 }
 
+// Remote log: every 2 minutes (only when something changed) upload the log to logs/shelfd.log in
+// the catalog repo, so it can be read from GitHub instead of screenshotting Settings. Own queue:
+// the main thread can be blocked for minutes mid-app. The phone app ignores logs/.
+static void StartLogUpload(void) {
+    static dispatch_source_t t;
+    static NSUInteger lastHash;
+    dispatch_queue_t q = dispatch_queue_create("shelf.logupload", NULL);
+    t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, q);
+    dispatch_source_set_timer(t, dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC), 120 * NSEC_PER_SEC, 10 * NSEC_PER_SEC);
+    dispatch_source_set_event_handler(t, ^{ @autoreleasepool {
+        if (!gGH) return;
+        NSString *log = [NSString stringWithContentsOfFile:SH_LOG encoding:NSUTF8StringEncoding error:nil] ?: @"";
+        if (log.length > 150000) log = [log substringFromIndex:log.length - 150000];
+        NSString *hooks = [NSString stringWithContentsOfFile:@"/var/tmp/shelfhooks.log" encoding:NSUTF8StringEncoding error:nil] ?: @"";
+        if (hooks.length > 30000) hooks = [hooks substringFromIndex:hooks.length - 30000];
+        NSString *all = [NSString stringWithFormat:@"%@\n\n--- version hooks ---\n%@", log, hooks];
+        if (all.hash == lastHash) return;
+        if ([gGH putFile:@"logs/shelfd.log" data:[all dataUsingEncoding:NSUTF8StringEncoding] message:@"shelfd log"])
+            lastHash = all.hash;
+    }});
+    dispatch_resume(t);
+}
+
 // Skip: Settings or `shelfctl skip` posts SH_SKIP_NOTIFY. Whatever shelfd is doing can be stuck
 // inside a blocking call, so rather than trying to interrupt it, note the app in SH_SKIP_FILE and
 // exit; launchd (KeepAlive) restarts shelfd, and ProcessQueue drops that app before touching it.
@@ -432,9 +455,9 @@ static void CheckUpdates(void) {
 int main(int argc, char **argv) {
     // Decrypt-helper mode (spawned by SHDecryptBundle, one binary per process). Must come before
     // anything below: the daemon path wipes SH_WORK, which is where the helper writes.
-    if (argc == 4 && strcmp(argv[1], "--decrypt-one") == 0) {
+    if (argc == 4 && (strcmp(argv[1], "--decrypt-one") == 0 || strcmp(argv[1], "--dump-one") == 0)) {
         setiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_PROCESS, IOPOL_IMPORTANT);
-        return SHDecryptOneMain(argv[2], argv[3]);
+        return SHDecryptOneMain(argv[2], argv[3], strcmp(argv[1], "--dump-one") == 0);
     }
     @autoreleasepool {
         // a crash or jetsam kill mid-app leaves its work dir (a full copy of the app) behind
@@ -445,6 +468,7 @@ int main(int argc, char **argv) {
         // background daemons get throttled disk I/O; copying a big app could crawl for ages
         setiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_PROCESS, IOPOL_IMPORTANT);
         StartWatchdog();
+        StartLogUpload();
         ReportLastDeath();
         UndoAttemptOnTerm();
         ListenForSkip();
