@@ -10,6 +10,8 @@
 #import "SHStore.h"
 #include <notify.h>
 #include <sys/mount.h>
+#include <sys/sysctl.h>
+#include <signal.h>
 
 static SHConfig *gCfg;
 static SHGitHub *gGH;
@@ -26,9 +28,19 @@ static void SetStatus(NSString *adamId, NSString *name, NSString *state, NSStrin
          message:[NSString stringWithFormat:@"status %@: %@", name ?: adamId, state]];
 }
 
+// nil if catalog.json couldn't be read. Before, any failed GET (network blip, 5xx, failed raw
+// download of a >1 MB catalog) came back as an EMPTY catalog, and Stock then saved it with just
+// the one new app: the whole shelf wiped. Only a real 404 means "start a new catalog".
 static NSMutableDictionary *LoadCatalog(void) {
-    NSData *d = [gGH getFile:@"catalog.json" sha:NULL];
+    NSData *d = nil; NSInteger st = 0;
+    for (int i = 0; i < 3; i++) {
+        d = [gGH getFile:@"catalog.json" sha:NULL status:&st];
+        if (st == 200 || st == 404) break;
+        sleep(3);
+    }
+    if (st != 200 && st != 404) { SHLog(@"couldn't read catalog.json (HTTP %ld)", (long)st); return nil; }
     NSDictionary *j = d.length ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+    if (st == 200 && ![j isKindOfClass:NSDictionary.class]) { SHLog(@"catalog.json isn't valid JSON, not touching it"); return nil; }
     NSMutableDictionary *cat = [NSMutableDictionary dictionary];
     cat[@"version"] = @1;
     cat[@"apps"] = [NSMutableArray arrayWithArray:[j[@"apps"] isKindOfClass:NSArray.class] ? j[@"apps"] : @[]];
@@ -54,6 +66,96 @@ static unsigned long long FreeBytes(void) {
     return (unsigned long long)s.f_bavail * s.f_bsize;
 }
 
+#pragma mark - crash safety
+
+// If shelfd dies mid-app (crash or iOS memory kill), launchd restarts it and it would grab the
+// same app forever. Track attempts in a file that survives the restart.
+#define SH_CURRENT SH_ROOT @"/current.plist"
+
+static NSInteger BeginAttempt(NSString *adamId) {
+    NSDictionary *c = [NSDictionary dictionaryWithContentsOfFile:SH_CURRENT];
+    NSInteger n = [c[@"adamId"] isEqualToString:adamId] ? [c[@"attempts"] integerValue] + 1 : 1;
+    [@{ @"adamId": adamId, @"attempts": @(n) } writeToFile:SH_CURRENT atomically:YES];
+    return n;
+}
+static void EndAttempt(void) { [NSFileManager.defaultManager removeItemAtPath:SH_CURRENT error:nil]; }
+
+// launchd stops us with SIGTERM (package upgrade/remove runs launchctl unload). That isn't a
+// crash, so give the attempt back; otherwise reinstalling Shelf twice while one app was being
+// stocked got that app skipped as "crashed twice". Crashes and jetsam kills don't come through here.
+static dispatch_source_t gTermSource; // kept alive for the life of the process
+static void UndoAttemptOnTerm(void) {
+    signal(SIGTERM, SIG_IGN);
+    dispatch_source_t src = gTermSource = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGTERM, 0, dispatch_get_main_queue());
+    dispatch_source_set_event_handler(src, ^{
+        NSDictionary *c = [NSDictionary dictionaryWithContentsOfFile:SH_CURRENT];
+        NSInteger n = [c[@"attempts"] integerValue] - 1;
+        if (n > 0) [@{ @"adamId": c[@"adamId"] ?: @"", @"attempts": @(n) } writeToFile:SH_CURRENT atomically:YES];
+        else EndAttempt();
+        SHLog(@"stopping (SIGTERM)");
+        exit(0);
+    });
+    dispatch_resume(src);
+}
+
+// JetsamEvent .ips = one JSON header line, then a JSON body with "processes": [{name, reason, ...}].
+static NSString *JetsamKilledShelfd(NSString *path) {
+    NSString *t = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+    if (![t containsString:@"shelfd"]) return nil;
+    NSRange nl = [t rangeOfString:@"\n"];
+    NSString *body = nl.location == NSNotFound ? t : [t substringFromIndex:NSMaxRange(nl)];
+    NSDictionary *j = [NSJSONSerialization JSONObjectWithData:[body dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+    if (![j isKindOfClass:NSDictionary.class]) j = [NSJSONSerialization JSONObjectWithData:[t dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+    if (![j isKindOfClass:NSDictionary.class]) return nil;
+    NSArray *procs = [j[@"processes"] isKindOfClass:NSArray.class] ? j[@"processes"] : @[];
+    for (NSDictionary *p in procs) {
+        if (![p isKindOfClass:NSDictionary.class] || ![p[@"name"] isEqual:@"shelfd"]) continue;
+        if ([p[@"reason"] isKindOfClass:NSString.class] && [p[@"reason"] length]) return p[@"reason"];
+    }
+    return nil;
+}
+
+// Tell the log why the previous run died, from the report iOS leaves behind.
+static void ReportLastDeath(void) {
+    NSString *dir = @"/var/mobile/Library/Logs/CrashReporter";
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSDate *cutoff = [NSDate dateWithTimeIntervalSinceNow:-20 * 60];
+    NSString *best = nil; NSDate *bestDate = nil;
+    for (NSString *f in [fm contentsOfDirectoryAtPath:dir error:nil]) {
+        BOOL mine = [f hasPrefix:@"shelfd"], jetsam = [f hasPrefix:@"JetsamEvent"];
+        if (!mine && !jetsam) continue;
+        NSString *path = [dir stringByAppendingPathComponent:f];
+        NSDate *d = [fm attributesOfItemAtPath:path error:nil].fileModificationDate;
+        if ([d compare:cutoff] == NSOrderedAscending) continue;
+        // A JetsamEvent lists EVERY running process, so merely containing "shelfd" doesn't mean
+        // shelfd was the one killed (any other app's kill matched, and could hide a real shelfd
+        // crash). Only count it if shelfd's own entry carries a kill "reason".
+        if (jetsam && !JetsamKilledShelfd(path)) continue;
+        if (!bestDate || [d compare:bestDate] == NSOrderedDescending) { best = path; bestDate = d; }
+    }
+    if (!best) return;
+    NSString *t = [NSString stringWithContentsOfFile:best encoding:NSUTF8StringEncoding error:nil] ?: @"";
+    if ([best.lastPathComponent hasPrefix:@"JetsamEvent"]) {
+        SHLog(@"last run was killed by iOS: %@ (%@)", JetsamKilledShelfd(best) ?: @"memory", best.lastPathComponent);
+        return;
+    }
+    NSMutableArray *bits = [NSMutableArray array];
+    for (NSString *pat in @[ @"\"type\"\\s*:\\s*\"([^\"]+)\"", @"\"signal\"\\s*:\\s*\"([^\"]+)\"",
+                              @"\"subtype\"\\s*:\\s*\"([^\"]+)\"", @"Exception Type:\\s*(.+)", @"Termination Reason:\\s*(.+)" ]) {
+        NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:pat options:0 error:nil];
+        NSTextCheckingResult *m = [re firstMatchInString:t options:0 range:NSMakeRange(0, MIN(t.length, (NSUInteger)200000))];
+        if (m) [bits addObject:[t substringWithRange:[m rangeAtIndex:1]]];
+    }
+    SHLog(@"last run crashed: %@ (%@)", bits.count ? [bits componentsJoinedByString:@", "] : @"see report", best.lastPathComponent);
+}
+
+// Background daemons get a small memory cap; ask for more (works when allowed, harmless if not).
+extern int memorystatus_control(uint32_t command, int32_t pid, uint32_t flags, void *buffer, size_t buffersize);
+static void RaiseMemoryLimit(void) {
+    int r = memorystatus_control(6 /* MEMORYSTATUS_CMD_SET_JETSAM_TASK_LIMIT */, getpid(), 2048, NULL, 0);
+    if (r != 0) memorystatus_control(5 /* SET_JETSAM_HIGH_WATER_MARK */, getpid(), 2048, NULL, 0);
+}
+
 #pragma mark - pipeline
 
 // Returns nil on success, or a human-readable failure.
@@ -65,6 +167,7 @@ static NSString *Stock(NSString *adamId) {
         SHLog(@"[%@] paid app, only works if this Apple ID already bought it", name);
 
     NSMutableDictionary *cat = LoadCatalog();
+    if (!cat) return @"Couldn't read catalog.json from GitHub, try again later";
     NSDictionary *existing = CatalogEntry(cat, adamId);
     NSString *stockedFor = existing[@"storeVersion"] ?: existing[@"version"];
     if ([stockedFor isEqualToString:latest] && [existing[@"assetId"] longLongValue] > 0) {
@@ -83,7 +186,13 @@ static NSString *Stock(NSString *adamId) {
     NSError *err = nil;
     // New to the shelf: any installed copy will do (an app's own version string often differs
     // from the App Store's, e.g. LinkedIn 2026.1119.0824 vs 9.1.592). Updating: wait for a change.
-    NSString *installed = SHStoreFetch(adamId, bundleId, existing ? latest : nil, 20 * 60, &err);
+    // An app's own version string may never equal the App Store's, so only wait for an exact
+    // match when the copy on the iPad is the one we stocked last time; if what's installed is
+    // already a different build (e.g. the iPad auto-updated it), take it. Otherwise every
+    // auto-update of such an app timed out after 20 min and was re-queued every 12 h forever.
+    NSString *want = existing ? latest : nil;
+    if (want && wasInstalled && beforeVersion && ![beforeVersion isEqualToString:existing[@"version"]]) want = nil;
+    NSString *installed = SHStoreFetch(adamId, bundleId, want, 20 * 60, &err);
     if (!installed) {
         // a failed install leaves a greyed-out placeholder icon that blocks the next try
         if (!wasInstalled) SHUninstall(bundleId);
@@ -107,7 +216,12 @@ static NSString *Stock(NSString *adamId) {
     SHLog(@"[%@] decrypted %lu binaries", name, (unsigned long)n);
 
     NSString *safe = [[bundleId componentsSeparatedByCharactersInSet:[[NSCharacterSet alphanumericCharacterSet] invertedSet]] componentsJoinedByString:@"_"];
-    NSString *ipaName = [NSString stringWithFormat:@"%@_%@.ipa", safe, gotVersion ?: latest ?: @"0"];
+    // version strings are app-supplied: a '/' would turn the name into a path, other odd chars
+    // get renamed by GitHub so the uploaded asset wouldn't match assetName
+    NSString *ver = gotVersion ?: latest ?: @"0";
+    ver = [[ver componentsSeparatedByCharactersInSet:[[NSCharacterSet characterSetWithCharactersInString:
+              @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.-"] invertedSet]] componentsJoinedByString:@"_"];
+    NSString *ipaName = [NSString stringWithFormat:@"%@_%@.ipa", safe, ver];
     NSString *ipa = [work stringByAppendingPathComponent:ipaName];
     NSString *out = nil;
     int rc = SHRun(@[ @"zip", @"-qry", ipaName, @"Payload" ], work, &out);
@@ -123,6 +237,7 @@ static NSString *Stock(NSString *adamId) {
 
     // Catalog entry: all the App Store page bits the phone needs, no extra API calls.
     cat = LoadCatalog();
+    if (!cat) return @"Uploaded, but couldn't read catalog.json to add it, try again later";
     NSMutableArray *apps = cat[@"apps"];
     NSDictionary *old = CatalogEntry(cat, adamId);
     if (old) [apps removeObject:old];
@@ -171,18 +286,47 @@ static void ProcessQueue(void) {
 
         SHLog(@"request %@", adamId);
         NSString *fail = nil;
-        @try { fail = Stock(adamId); }
-        @catch (id e) { fail = [NSString stringWithFormat:@"crashed: %@", e]; }
+        if (BeginAttempt(adamId) > 2) {
+            fail = @"shelfd crashed twice on this app (see the log above for why), skipped so the queue keeps moving. It'll be retried after the next Shelf update or reboot.";
+        } else {
+            @try { fail = Stock(adamId); }
+            @catch (id e) { fail = [NSString stringWithFormat:@"crashed: %@", e]; }
+        }
+        EndAttempt();
+        // Stock only cleans its work dir on success; a failed decrypt/zip/upload left a copy of the
+        // whole app (often GBs) behind, and enough of those made every later app fail the space check.
+        [NSFileManager.defaultManager removeItemAtPath:[SH_WORK stringByAppendingPathComponent:adamId] error:nil];
         if (fail) SetStatus(adamId, nil, @"failed", fail);
 
-        // re-read sha (status writes don't touch it, but be safe)
-        NSString *sha = nil; [gGH getFile:f[@"path"] sha:&sha];
-        if (sha) [gGH deleteFile:f[@"path"] sha:sha message:[NSString stringWithFormat:@"done %@", adamId]];
+        // re-read sha (status writes don't touch it, but be safe). If the delete doesn't take, the
+        // request is processed all over again next poll (a failed app = another 20 min try), so retry.
+        for (int i = 0; i < 3; i++) {
+            NSString *sha = nil; NSInteger st = 0; [gGH getFile:f[@"path"] sha:&sha status:&st];
+            if (st == 404) break; // already gone
+            if (sha && [gGH deleteFile:f[@"path"] sha:sha message:[NSString stringWithFormat:@"done %@", adamId]]) break;
+            sleep(3);
+        }
     }
 }
 
 // After an update (or reboot), give everything that failed another go: fixes often land in
 // a new version, and apps already installed on the iPad skip straight to decrypting.
+// Runs once per Shelf version per boot. It used to run on every process start, and launchd
+// restarts shelfd after every crash, so apps that crash shelfd were re-queued by each other's
+// crash restarts and the crash-loop guard could never end the loop.
+static BOOL ShouldRequeueFailed(void) {
+    // launchd's start time changes on a full reboot AND on Dopamine's userspace reboot (rejailbreak)
+    struct timeval bt = {0}; size_t len = sizeof bt;
+    struct kinfo_proc kp; size_t kl = sizeof kp; int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, 1 };
+    if (sysctl(mib, 4, &kp, &kl, NULL, 0) == 0 && kl == sizeof kp) bt = kp.kp_proc.p_starttime;
+    else sysctlbyname("kern.boottime", &bt, &len, NULL, 0);
+    NSString *key = [NSString stringWithFormat:@"%@|%ld", SH_VERSION, (long)bt.tv_sec];
+    NSString *path = SH_ROOT @"/requeued";
+    if ([[NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil] isEqualToString:key]) return NO;
+    [key writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    return YES;
+}
+
 static void RequeueFailed(void) {
     NSMutableSet *queued = [NSMutableSet set];
     for (NSDictionary *f in [gGH listDir:@"queue"]) [queued addObject:[f[@"name"] stringByDeletingPathExtension]];
@@ -219,8 +363,13 @@ static void CheckUpdates(void) {
 
 int main(int argc, char **argv) {
     @autoreleasepool {
+        // a crash or jetsam kill mid-app leaves its work dir (a full copy of the app) behind
+        [NSFileManager.defaultManager removeItemAtPath:SH_WORK error:nil];
         [NSFileManager.defaultManager createDirectoryAtPath:SH_WORK withIntermediateDirectories:YES attributes:nil error:nil];
         SHLog(@"shelfd %@ starting (uid %d)", SH_VERSION, getuid());
+        RaiseMemoryLimit();
+        ReportLastDeath();
+        UndoAttemptOnTerm();
         gWake = dispatch_semaphore_create(0);
         int tok;
         notify_register_dispatch(SH_KICK_NOTIFY, &tok, dispatch_get_main_queue(), ^(int t) { dispatch_semaphore_signal(gWake); });
@@ -241,7 +390,7 @@ int main(int argc, char **argv) {
                     SHLog(@"GitHub: %@", access.localizedDescription);
                 } else {
                     static BOOL retried = NO;
-                    if (!retried) { retried = YES; RequeueFailed(); }
+                    if (!retried) { retried = YES; if (ShouldRequeueFailed()) RequeueFailed(); }
                     ProcessQueue();
                     CheckUpdates();
                 }

@@ -1,4 +1,6 @@
 #!/var/jb/bin/sh
+# dpkg's PATH isn't guaranteed to include the rootless prefix (launchctl/killall live there)
+export PATH=/var/jb/usr/bin:/var/jb/bin:/var/jb/usr/sbin:/var/jb/sbin:$PATH
 mkdir -p /var/jb/var/mobile/Library/Shelf/work
 chown -R 501:501 /var/jb/var/mobile/Library/Shelf
 chmod 755 /var/jb/usr/libexec/shelfd /var/jb/usr/bin/shelfctl

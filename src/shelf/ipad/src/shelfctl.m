@@ -41,7 +41,11 @@ static int Setup(void) {
     if (e) { printf("\n%s\n", e.localizedDescription.UTF8String); return 1; }
     puts("ok (private, writable)");
 
-    if (![gh getFile:@"catalog.json" sha:NULL]) {
+    // Only a real 404 means there's no catalog yet: a failed GET used to look the same, and
+    // re-running setup then overwrote a full catalog with an empty one.
+    NSInteger st = 0; [gh getFile:@"catalog.json" sha:NULL status:&st];
+    if (st != 200 && st != 404) { printf("Couldn't read catalog.json (HTTP %ld), try again.\n", (long)st); return 1; }
+    if (st == 404) {
         [gh putFile:@"README.md" data:[@"# Shelf\n\nPrivate. Stocked by shelfd on my iPad, read by the Shelf app.\n" dataUsingEncoding:4] message:@"shelf: init"];
         [gh putFile:@"catalog.json" data:SHJSON(@{ @"version": @1, @"apps": @[], @"updatedAt": SHNowISO() }) message:@"shelf: empty catalog"];
         puts("Created catalog.json");

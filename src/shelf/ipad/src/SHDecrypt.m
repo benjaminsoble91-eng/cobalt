@@ -9,6 +9,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <libkern/OSByteOrder.h>
+#include <stddef.h>
 
 // Exported by libsystem_kernel; declared here because it isn't in the public headers.
 extern int mremap_encrypted(void *addr, size_t len, uint32_t cryptid, uint32_t cputype, uint32_t cpusubtype);
@@ -61,8 +62,14 @@ static int SHPickSlice(SHSlice *s, int n) {
     return -1;
 }
 
-// Decrypts one slice of `srcPath` and writes it as a thin Mach-O to `dstPath`.
+// Decrypts one slice of `srcPath` and writes it as a thin Mach-O to `dstPath`, streaming:
+// the slice is copied in chunks and the encrypted range is mapped, decrypted (mremap_encrypted)
+// and written back one window at a time, so even a 300 MB binary needs only a few MB of memory
+// (background daemons get killed by iOS for holding big buffers).
 // *wasEncrypted tells the caller whether anything needed decrypting.
+#define SH_COPY_CHUNK  (4u << 20)
+#define SH_CRYPT_CHUNK (16u << 20)
+
 static NSError *SHDecryptFile(NSString *srcPath, NSString *dstPath, BOOL *wasEncrypted) {
     *wasEncrypted = NO;
     int fd = open(srcPath.fileSystemRepresentation, O_RDONLY);
@@ -70,64 +77,91 @@ static NSError *SHDecryptFile(NSString *srcPath, NSString *dstPath, BOOL *wasEnc
     struct stat st; fstat(fd, &st);
 
     SHSlice slices[16]; int n = SHSlices(fd, st.st_size, slices, 16);
-    if (n == 0) { close(fd); return nil; } // not Mach-O, leave as-is
+    if (n == 0) { close(fd); return nil; }          // not Mach-O, leave as-is
     int pick = SHPickSlice(slices, n);
-    if (pick < 0) { close(fd); return nil; } // no arm64 slice (e.g. watch binary) — leave it
+    if (pick < 0) { close(fd); return nil; }         // no arm64 slice (watch binary): leave it
     SHSlice sl = slices[pick];
 
-    NSMutableData *slice = [NSMutableData dataWithLength:(NSUInteger)sl.size];
-    if (pread(fd, slice.mutableBytes, (size_t)sl.size, (off_t)sl.offset) != (ssize_t)sl.size) {
-        close(fd); return SHErr(@"short read %@", srcPath.lastPathComponent);
+    // header + load commands only
+    struct mach_header_64 mh;
+    if (pread(fd, &mh, sizeof mh, (off_t)sl.offset) != sizeof mh || mh.magic != MH_MAGIC_64) {
+        close(fd); return SHErr(@"%@: bad slice header", srcPath.lastPathComponent);
     }
-
-    struct mach_header_64 *mh = slice.mutableBytes;
-    if (mh->magic != MH_MAGIC_64) { close(fd); return SHErr(@"%@: bad slice magic", srcPath.lastPathComponent); }
-
-    struct encryption_info_command_64 *enc = NULL;
-    uint8_t *p = (uint8_t *)(mh + 1);
-    for (uint32_t i = 0; i < mh->ncmds; i++) {
+    NSMutableData *cmds = [NSMutableData dataWithLength:mh.sizeofcmds];
+    if (pread(fd, cmds.mutableBytes, mh.sizeofcmds, (off_t)(sl.offset + sizeof mh)) != (ssize_t)mh.sizeofcmds) {
+        close(fd); return SHErr(@"%@: short read of load commands", srcPath.lastPathComponent);
+    }
+    struct encryption_info_command_64 enc = {0};
+    off_t encCmdOffset = -1;                          // offset of the command inside the slice
+    uint8_t *p = cmds.mutableBytes, *endp = p + cmds.length;
+    for (uint32_t i = 0; i < mh.ncmds && p + sizeof(struct load_command) <= endp; i++) {
         struct load_command *lc = (struct load_command *)p;
-        if ((uint8_t *)lc + sizeof *lc > (uint8_t *)slice.mutableBytes + slice.length) break;
-        if (lc->cmd == LC_ENCRYPTION_INFO_64) { enc = (struct encryption_info_command_64 *)lc; break; }
+        if (lc->cmdsize == 0) break;
+        if (lc->cmd == LC_ENCRYPTION_INFO_64 && p + sizeof enc <= endp) {
+            memcpy(&enc, p, sizeof enc);
+            encCmdOffset = (off_t)(sizeof mh + (p - (uint8_t *)cmds.mutableBytes));
+            break;
+        }
         p += lc->cmdsize;
     }
 
-    BOOL thinNeeded = (n > 1);
-    if (!enc || enc->cryptid == 0) {
-        close(fd);
-        if (thinNeeded) { [slice writeToFile:dstPath atomically:NO]; chmod(dstPath.fileSystemRepresentation, st.st_mode & 0777); }
-        return nil;
+    BOOL encrypted = encCmdOffset >= 0 && enc.cryptid != 0;
+    BOOL thin = n > 1;
+    if (!encrypted && !thin) { close(fd); return nil; }   // nothing to change
+    *wasEncrypted = encrypted;
+    if (encrypted && (uint64_t)enc.cryptoff + enc.cryptsize > sl.size) {
+        close(fd); return SHErr(@"%@: crypt range past end of slice", srcPath.lastPathComponent);
     }
-
-    *wasEncrypted = YES;
-    uint32_t cryptoff = enc->cryptoff, cryptsize = enc->cryptsize, cryptid = enc->cryptid;
-    if ((uint64_t)cryptoff + cryptsize > sl.size) { close(fd); return SHErr(@"%@: crypt range past end of slice", srcPath.lastPathComponent); }
-
-    long pg = getpagesize();
-    off_t mapOff = (off_t)(sl.offset + cryptoff);
-    off_t aligned = mapOff & ~((off_t)pg - 1);
-    size_t delta = (size_t)(mapOff - aligned);
-
-    void *base = mmap(NULL, cryptsize + delta, PROT_READ | PROT_EXEC, MAP_PRIVATE, fd, aligned);
-    if (base == MAP_FAILED) { close(fd); return SHErr(@"%@: mmap: %s", srcPath.lastPathComponent, strerror(errno)); }
-
-    // The kernel's FairPlay hook decrypts the mapping in place.
-    int rc = mremap_encrypted(base, cryptsize + delta, cryptid, (uint32_t)sl.type, (uint32_t)sl.subtype);
-    if (rc != 0) {
-        int e = errno; munmap(base, cryptsize + delta); close(fd);
-        return SHErr(@"%@: mremap_encrypted failed (%s). Is the app fully installed and owned by this Apple ID?",
-                     srcPath.lastPathComponent, strerror(e));
-    }
-
-    memcpy((uint8_t *)slice.mutableBytes + cryptoff, (uint8_t *)base + delta, cryptsize);
-    munmap(base, cryptsize + delta);
-    close(fd);
-
-    enc->cryptid = 0;
 
     NSString *tmp = [dstPath stringByAppendingString:@".shelf-tmp"];
-    if (![slice writeToFile:tmp atomically:NO]) return SHErr(@"write %@ failed", dstPath.lastPathComponent);
-    chmod(tmp.fileSystemRepresentation, st.st_mode & 0777);
+    int out = open(tmp.fileSystemRepresentation, O_WRONLY | O_CREAT | O_TRUNC, st.st_mode & 0777);
+    if (out < 0) { close(fd); return SHErr(@"create %@: %s", tmp.lastPathComponent, strerror(errno)); }
+
+    // 1. copy the slice as-is, in chunks
+    void *buf = malloc(SH_COPY_CHUNK);
+    for (uint64_t done = 0; done < sl.size; ) {
+        size_t want = (size_t)MIN((uint64_t)SH_COPY_CHUNK, sl.size - done);
+        ssize_t r = pread(fd, buf, want, (off_t)(sl.offset + done));
+        if (r <= 0 || pwrite(out, buf, (size_t)r, (off_t)done) != r) {
+            free(buf); close(out); close(fd); unlink(tmp.fileSystemRepresentation);
+            return SHErr(@"%@: copy failed: %s", srcPath.lastPathComponent, strerror(errno));
+        }
+        done += (uint64_t)r;
+    }
+    free(buf);
+
+    // 2. decrypt the encrypted range window by window, writing plaintext over the copy
+    if (encrypted) {
+        long pg = getpagesize();
+        for (uint64_t done = 0; done < enc.cryptsize; ) {
+            uint64_t len = MIN((uint64_t)SH_CRYPT_CHUNK, enc.cryptsize - done);
+            off_t fileOff = (off_t)(sl.offset + enc.cryptoff + done);
+            off_t aligned = fileOff & ~((off_t)pg - 1);
+            size_t delta = (size_t)(fileOff - aligned);
+            void *base = mmap(NULL, (size_t)len + delta, PROT_READ | PROT_EXEC, MAP_PRIVATE, fd, aligned);
+            if (base == MAP_FAILED) {
+                close(out); close(fd); unlink(tmp.fileSystemRepresentation);
+                return SHErr(@"%@: mmap: %s", srcPath.lastPathComponent, strerror(errno));
+            }
+            if (mremap_encrypted(base, (size_t)len + delta, enc.cryptid, (uint32_t)sl.type, (uint32_t)sl.subtype) != 0) {
+                int e = errno; munmap(base, (size_t)len + delta); close(out); close(fd); unlink(tmp.fileSystemRepresentation);
+                return SHErr(@"%@: mremap_encrypted failed (%s). Is the app fully installed and owned by this Apple ID?",
+                             srcPath.lastPathComponent, strerror(e));
+            }
+            ssize_t w = pwrite(out, (uint8_t *)base + delta, (size_t)len, (off_t)(enc.cryptoff + done));
+            munmap(base, (size_t)len + delta);
+            if (w != (ssize_t)len) {
+                close(out); close(fd); unlink(tmp.fileSystemRepresentation);
+                return SHErr(@"%@: write failed: %s", srcPath.lastPathComponent, strerror(errno));
+            }
+            done += len;
+        }
+        // 3. mark it decrypted
+        uint32_t zero = 0;
+        pwrite(out, &zero, sizeof zero, encCmdOffset + (off_t)offsetof(struct encryption_info_command_64, cryptid));
+    }
+
+    close(out); close(fd);
     if (rename(tmp.fileSystemRepresentation, dstPath.fileSystemRepresentation) != 0)
         return SHErr(@"rename %@: %s", dstPath.lastPathComponent, strerror(errno));
     return nil;

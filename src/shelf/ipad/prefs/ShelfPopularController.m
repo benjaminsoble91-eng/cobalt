@@ -40,9 +40,18 @@
     if (_cfg) {
         SHGitHub *gh = [[SHGitHub alloc] initWithConfig:_cfg];
         NSData *cat = [gh getFile:@"catalog.json" sha:NULL];
-        for (NSDictionary *a in [NSJSONSerialization JSONObjectWithData:cat ?: [NSData data] options:0 error:nil][@"apps"])
-            [_stocked addObject:[a[@"adamId"] description]];
-        for (NSDictionary *f in [gh listDir:@"queue"]) [_queued addObject:[f[@"name"] stringByDeletingPathExtension]];
+        // FIX: a catalog entry without adamId (or a non-object catalog) did addObject:nil / sent
+        // objectForKeyedSubscript: to an array, which threw and took Settings down.
+        id cj = [NSJSONSerialization JSONObjectWithData:cat ?: [NSData data] options:0 error:nil];
+        id list = [cj isKindOfClass:NSDictionary.class] ? cj[@"apps"] : nil;
+        if ([list isKindOfClass:NSArray.class]) for (NSDictionary *a in list) {
+            NSString *aid = [a isKindOfClass:NSDictionary.class] ? [a[@"adamId"] description] : nil;
+            if (aid) [_stocked addObject:aid];
+        }
+        for (NSDictionary *f in [gh listDir:@"queue"]) {
+            NSString *n = [f isKindOfClass:NSDictionary.class] && [f[@"name"] isKindOfClass:NSString.class] ? [f[@"name"] stringByDeletingPathExtension] : nil;
+            if (n.length) [_queued addObject:n];
+        }
     }
     dispatch_async(dispatch_get_main_queue(), ^{
         self->_sections = secs;

@@ -65,7 +65,7 @@
         {
           "class": "DepictionTableTextView",
           "title": "Version",
-          "text": "1.4.4"
+          "text": "1.5"
         },
         {
           "class": "DepictionTableTextView",
@@ -107,6 +107,17 @@
       "tabname": "Changelog",
       "class": "DepictionStackView",
       "views": [
+        {
+          "class": "DepictionSubheaderView",
+          "title": "1.5",
+          "useBoldText": true,
+          "useBottomMargin": false
+        },
+        {
+          "class": "DepictionMarkdownView",
+          "markdown": "- Decrypting streams in small chunks, so huge apps (YouTube Music) no longer get shelfd killed for memory.\n- Crash-loop guard: an app that crashes shelfd twice is skipped so the queue keeps moving; the log says why the last run died.\n- Fixed a network blip being able to wipe the catalog.\n- Old IPA is kept until the new upload succeeds; leftover work files are cleaned up.\n- Safer installd hooks (no recursion, thread-safe) and many smaller fixes from a full code review.\n- Shelf.ipa 1.2: fixed a download edge case that could delete saved IPAs, wrong button states after re-requesting, and several crashes.",
+          "useSpacing": true
+        },
         {
           "class": "DepictionSubheaderView",
           "title": "1.4.4",

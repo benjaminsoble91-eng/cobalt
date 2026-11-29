@@ -58,8 +58,9 @@ static NSMutableDictionary *ReadRaw(void) {
 #pragma mark ui helpers
 
 - (void)setStatus:(NSString *)s {
-    _status = s;
-    dispatch_async(dispatch_get_main_queue(), ^{ [self reloadSpecifierID:@"statusCell" animated:NO]; });
+    // FIX: called from background queues; assigning the ivar there raced readValue: on main
+    // (an ARC strong ivar swapped mid-read can be released under the reader). Assign on main.
+    dispatch_async(dispatch_get_main_queue(), ^{ self->_status = s; [self reloadSpecifierID:@"statusCell" animated:NO]; });
 }
 
 - (void)alert:(NSString *)title message:(NSString *)msg {
@@ -80,7 +81,9 @@ static NSMutableDictionary *ReadRaw(void) {
         NSError *e = [gh checkAccess];
         if (e) { [self setStatus:@"Can't reach repo"]; return; }
         NSData *cat = [gh getFile:@"catalog.json" sha:NULL];
-        NSUInteger apps = [[NSJSONSerialization JSONObjectWithData:cat ?: [NSData data] options:0 error:nil][@"apps"] count];
+        id cj = [NSJSONSerialization JSONObjectWithData:cat ?: [NSData data] options:0 error:nil];
+        id list = [cj isKindOfClass:NSDictionary.class] ? cj[@"apps"] : nil;   // FIX: a non-object catalog crashed Settings
+        NSUInteger apps = [list isKindOfClass:NSArray.class] ? [list count] : 0;
         NSUInteger queued = [gh listDir:@"queue"].count;
         [self setStatus:queued ? [NSString stringWithFormat:@"%lu apps · %lu in queue", (unsigned long)apps, (unsigned long)queued]
                                : [NSString stringWithFormat:@"Connected · %lu apps", (unsigned long)apps]];
@@ -100,7 +103,11 @@ static NSMutableDictionary *ReadRaw(void) {
         SHGitHub *gh = [[SHGitHub alloc] initWithConfig:c];
         NSError *e = [gh checkAccess];
         if (e) { [self setStatus:@"Not connected"]; [self alert:@"Couldn't connect" message:e.localizedDescription]; return; }
-        if (![gh getFile:@"catalog.json" sha:NULL]) {
+        // only create a catalog when GitHub says it really doesn't exist (404); a failed GET
+        // must never overwrite a real catalog with an empty one
+        NSInteger catStatus = 0;
+        [gh getFile:@"catalog.json" sha:NULL status:&catStatus];
+        if (catStatus == 404) {
             [gh putFile:@"README.md" data:[@"# Shelf\n\nPrivate. Stocked by shelfd on my iPad, read by the Shelf app.\n" dataUsingEncoding:NSUTF8StringEncoding] message:@"shelf: init"];
             [gh putFile:@"catalog.json" data:SHJSON(@{ @"version": @1, @"apps": @[], @"updatedAt": SHNowISO() }) message:@"shelf: empty catalog"];
         }
@@ -126,8 +133,8 @@ static NSMutableDictionary *ReadRaw(void) {
                       message:[NSString stringWithFormat:@"request %@", info[@"trackName"]]];
         if (!ok) { [self alert:@"Couldn't add" message:@"GitHub refused the write. Check the token has Contents: Read and write."]; return; }
         notify_post(SH_KICK_NOTIFY);
-        self->_addLink = nil;
-        dispatch_async(dispatch_get_main_queue(), ^{ [self reloadSpecifiers]; });
+        // FIX: clear the ivar on main (it's read/written there by readValue:/writeValue:)
+        dispatch_async(dispatch_get_main_queue(), ^{ self->_addLink = nil; [self reloadSpecifiers]; });
         [self refreshStatus];
         [self alert:@"Added" message:[NSString stringWithFormat:@"%@ is queued. It'll show up on your shelf in a few minutes.", info[@"trackName"]]];
     });
@@ -158,12 +165,17 @@ static NSMutableDictionary *ReadRaw(void) {
     tv.textContainerInset = UIEdgeInsetsMake(12, 10, 12, 10);
     [vc.view addSubview:tv];
     __weak UITextView *wtv = tv;
-    vc.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"square.and.arrow.up"] menu:nil];
-    vc.navigationItem.rightBarButtonItem.primaryAction = [UIAction actionWithHandler:^(__kindof UIAction *a) {
-        UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:@[wtv.text ?: @""] applicationActivities:nil];
-        share.popoverPresentationController.barButtonItem = vc.navigationItem.rightBarButtonItem;
-        [vc presentViewController:share animated:YES completion:nil];
-    }];
+    // FIX: the action captured vc strongly (vc -> item -> action -> block -> vc: every log view
+    // leaked), and an image-less primaryAction can blank the button's image. Weak vc + action image.
+    __weak UIViewController *wvc = vc;
+    UIImage *shareImg = [UIImage systemImageNamed:@"square.and.arrow.up"];
+    vc.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithPrimaryAction:
+        [UIAction actionWithTitle:@"Share" image:shareImg identifier:nil handler:^(__kindof UIAction *a) {
+            UIViewController *v = wvc; if (!v) return;
+            UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:@[wtv.text ?: @""] applicationActivities:nil];
+            share.popoverPresentationController.barButtonItem = v.navigationItem.rightBarButtonItem;
+            [v presentViewController:share animated:YES completion:nil];
+        }]];
     [self.navigationController pushViewController:vc animated:YES];
     dispatch_async(dispatch_get_main_queue(), ^{ [tv scrollRangeToVisible:NSMakeRange(tv.text.length, 0)]; });
 }
