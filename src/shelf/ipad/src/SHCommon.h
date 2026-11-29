@@ -8,7 +8,7 @@
 #define SH_KICK_NOTIFY "com.mymculture.shelf.kick"
 #define SH_SKIP_NOTIFY "com.mymculture.shelf.skip"
 #define SH_SKIP_FILE   SH_ROOT @"/skip"
-#define SH_VERSION     @"1.8.0"
+#define SH_VERSION     @"1.8.1"
 
 void SHLog(NSString *fmt, ...) NS_FORMAT_FUNCTION(1, 2);
 
