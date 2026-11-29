@@ -73,16 +73,16 @@ static BOOL IsWatchBundle(id bundle) {
             ((BOOL (*)(id, SEL))objc_msgSend)(bundle, @selector(isWatchApp))) return YES;
         id url = [bundle respondsToSelector:@selector(bundleURL)] ? [bundle valueForKey:@"bundleURL"] : nil;
         NSString *path = [url isKindOfClass:NSURL.class] ? [url path] : nil;
-        if ([path containsString:@"/Watch/"] || [path hasSuffix:@"/Watch"]) return YES;
+        if ([path containsString:@"/Watch/"] || [path hasSuffix:@"/Watch"] ||
+            [path containsString:@"WatchPlaceholder"]) return YES;
     } @catch (__unused id e) {}
     return NO;
 }
 
-// We leave the main app exactly as Apple signed it. Rather than feed installd a fake WatchKit app
-// one check at a time (add WKWatchKitApp -> it then wants an extension -> ... a losing game), we
-// make installd see NO watch app at all: its watch accessors/discovery return empty (IsWatchNuller
-// below), so none of the watch validation paths (errors 85/92/96) ever run. Watch validation
-// methods are also neutered as a backstop.
+// We leave the main app exactly as Apple signed it. installd sees the App Store's real Watch
+// placeholder (hiding it fails the install, see IsWatchNuller), and IsWatchKind makes it read the
+// placeholder as an extensionless Watch app, so it no longer demands a WatchKit extension or a
+// WKWatchKitApp key (errors 92/96). Watch validation methods are neutered as a backstop.
 
 static BOOL Shelf_osCheck(id self, SEL _cmd, IMP orig, void *a, void *b, void *c, void *d) {
     // The main app's OS check is forced YES (so an iOS-27 app installs on iOS 15). A real Apple
@@ -143,12 +143,28 @@ static BOOL IsResourceValidation(NSString *sel) {
 // (nil for object results, NO for BOOL results) makes installd believe the app has no watch
 // content, so it never runs the watch-install checks that fail on a modern watch app
 // (MIInstallerErrorDomain 85 "no placeholder", 92 "not a WatchKit 2 app", 96 "no extension").
+//
+// DISABLED in 1.7.7. Device testing (1.7.2-1.7.6) showed installd won't accept "no watch app"
+// from these getters whenever a Watch placeholder exists on disk: a bare nil failed with
+// MIInstallerErrorDomain 1, and nil + ENOENT failed quietly with our own POSIX error. installd
+// gets the real placeholder bundle again; IsWatchKind below makes it acceptable instead.
 static BOOL IsWatchNuller(NSString *sel) {
+    (void)sel;
+    return NO;
+}
+
+// installd classifies a Watch app as extension-based (WatchKit 2: needs a WatchKit extension and
+// WKWatchKitApp=true) or extensionless (single-target, WKApplication=true). The App Store's iPad
+// placeholder for a modern single-target Watch app (Spotify) has neither key, so iOS 15 treated it
+// as extension-based and failed: error 92 "does not have a WKWatchKitApp or WKApplication key",
+// then (with WKWatchKitApp patched in) error 96 "No WatchKit extension found". For WATCH bundles
+// only, we answer "extensionless": isExtensionlessWatchKitApp -> YES, isExtensionBasedWatchKitApp
+// -> NO. Every other bundle (including the main app) gets installd's real answer.
+static int IsWatchKind(NSString *sel) {      // 1 = force YES, -1 = force NO, 0 = not ours
     NSString *s = sel.lowercaseString;
-    return [s isEqualToString:@"embeddedwatchapp"] ||
-           [s hasPrefix:@"_discoverwatchapp"] ||
-           [s hasPrefix:@"watchkitv2appbundle"] ||
-           [s hasPrefix:@"watchkitappbundle"];
+    if ([s isEqualToString:@"isextensionlesswatchkitapp"]) return 1;
+    if ([s isEqualToString:@"isextensionbasedwatchkitapp"]) return -1;
+    return 0;
 }
 
 static BOOL gInstalldHooked;
@@ -164,6 +180,31 @@ static BOOL ArgsFitForwarder(Method m) {
         if (!*p || strchr("fd{([", *p)) return NO;          // float/double/struct/union/array
     }
     return YES;
+}
+
+// Install the IsWatchKind override on one method (see IsWatchKind above).
+static void HookWatchKind(Class cls, Method m) {
+    NSString *name = NSStringFromSelector(method_getName(m));
+    SEL sel = method_getName(m);
+    BOOL forced = IsWatchKind(name) > 0;
+    __block IMP orig = NULL;
+    IMP imp = imp_implementationWithBlock(^BOOL(id self) {
+        // Reentrancy guard: IsWatchBundle asks the bundle -isWatchApp, which may itself call
+        // these very methods. Nested calls just get installd's real answer.
+        static __thread int inKind = 0;
+        if (inKind) return ((BOOL (*)(id, SEL))orig)(self, sel);
+        inKind = 1;
+        BOOL watch = IsWatchBundle(self);
+        inKind = 0;
+        if (!watch) return ((BOOL (*)(id, SEL))orig)(self, sel);
+        static int wk = 0;
+        if (wk++ < 20) HLog(@"watch-kind -> %@ -%@", forced ? @"YES" : @"NO", NSStringFromSelector(sel));
+        return forced;
+    });
+    orig = method_getImplementation(m);                  // set before installing so callers never see NULL
+    orig = method_setImplementation(m, imp);
+    HLog(@"hooked (watch-kind) %@ -%@", NSStringFromClass(cls), name);
+    __atomic_store_n(&gInstalldHooked, YES, __ATOMIC_RELEASE);
 }
 
 static void HookInstalldClass(Class cls) {
@@ -199,6 +240,8 @@ static void HookInstalldClass(Class cls) {
             method_setImplementation(ms[i], imp);
             HLog(@"hooked (pass) %@ -%@", NSStringFromClass(cls), name);
             __atomic_store_n(&gInstalldHooked, YES, __ATOMIC_RELEASE);
+        } else if (IsWatchKind(name) && returnsBool && method_getNumberOfArguments(ms[i]) == 2) {
+            HookWatchKind(cls, ms[i]);
         } else if (IsWatchNuller(name)) {
             // Return empty so installd sees no watch app. Object-returning accessors get nil;
             // BOOL-returning ones get NO.
@@ -278,6 +321,19 @@ static void TryHookInstalld(void) {
         for (NSString *name in @[ @"MIBundle", @"MIExecutableBundle", @"MIAppBundle" ]) {
             Class c = NSClassFromString(name);
             if (c) HookInstalldClass(c);
+        }
+        // The Watch placeholder is an MIEmbeddedWatchBundle. If it overrides the watch-kind
+        // getters, hook those overrides too (only those: the other hooks stay on the base classes).
+        Class wc = NSClassFromString(@"MIEmbeddedWatchBundle");
+        if (wc) {
+            unsigned wn = 0; Method *wms = class_copyMethodList(wc, &wn);
+            for (unsigned i = 0; i < wn; i++) {
+                NSString *nm = NSStringFromSelector(method_getName(wms[i]));
+                const char *ty = method_getTypeEncoding(wms[i]);
+                if (IsWatchKind(nm) && ty && (ty[0] == 'B' || ty[0] == 'c') && method_getNumberOfArguments(wms[i]) == 2)
+                    HookWatchKind(wc, wms[i]);
+            }
+            free(wms);
         }
     }
     os_unfair_lock_unlock(&gHookLock);
