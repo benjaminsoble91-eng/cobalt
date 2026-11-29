@@ -65,7 +65,7 @@
         {
           "class": "DepictionTableTextView",
           "title": "Version",
-          "text": "1.3"
+          "text": "1.4.1"
         },
         {
           "class": "DepictionTableTextView",
@@ -107,6 +107,17 @@
       "tabname": "Changelog",
       "class": "DepictionStackView",
       "views": [
+        {
+          "class": "DepictionSubheaderView",
+          "title": "1.4.1",
+          "useBoldText": true,
+          "useBottomMargin": false
+        },
+        {
+          "class": "DepictionMarkdownView",
+          "markdown": "- Fixed decrypting (every app failed on 1.3 with \"No such file or directory\").\n- Fixed GitHub 409 errors when updating status (stale cached responses).\n- Apps that failed before are re-queued automatically after updating, so ones already on the iPad go straight to decrypting.\n- Logs what the App Store answered for each request, and which part of iOS rejected an install.",
+          "useSpacing": true
+        },
         {
           "class": "DepictionSubheaderView",
           "title": "1.3",
