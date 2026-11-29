@@ -11,6 +11,7 @@
 #import <objc/message.h>
 #include <mach-o/dyld.h>
 #include <os/lock.h>
+#include <errno.h>
 
 static NSString *gSpoof = @"99.0";
 static NSString *gProc;
@@ -200,9 +201,23 @@ static void HookInstalldClass(Class cls) {
             __atomic_store_n(&gInstalldHooked, YES, __ATOMIC_RELEASE);
         } else if (IsWatchNuller(name)) {
             // Return empty so installd sees no watch app. Object-returning accessors get nil;
-            // BOOL-returning ones get NO. Args are ignored (safe on arm64), and any NSError**
-            // out-param is left as the caller set it (nil) — "no watch app, no error".
+            // BOOL-returning ones get NO.
+            //
+            // 1.7.2 returned a bare nil from the getters that take an NSError** too
+            // (watchKitV2AppBundleWithError:, watchKitAppBundleForWKVersionOrEarlier:error:,
+            // _discoverWatchAppBundleAsPlaceholder:error:). By Cocoa convention nil + no error
+            // means "failed, reason unknown", and installd aborted with MIInstallerErrorDomain 1
+            // "No error was specified but the operation failed". When an app genuinely has no
+            // Watch/ folder these getters come back nil with a "no such file" (ENOENT) error that
+            // callers treat as "no watch app", so we now hand back exactly that.
+            //
+            // We also call the original first (if its args fit) and log what it really returned,
+            // so if installd still objects, the Shelf log shows what it expected.
             SEL sel = method_getName(ms[i]);
+            unsigned nargs = method_getNumberOfArguments(ms[i]);      // self, _cmd + method args
+            BOOL hasErrOut = [name hasSuffix:@"error:"] || [name hasSuffix:@"Error:"];
+            unsigned errIdx = hasErrOut ? nargs - 3 : 0;               // 0-based index among method args
+            BOOL canCallOrig = ArgsFitForwarder(ms[i]);
             IMP imp;
             if (returnsBool) {
                 imp = imp_implementationWithBlock(^BOOL(__unused id self) {
@@ -210,8 +225,29 @@ static void HookInstalldClass(Class cls) {
                     return NO;
                 });
             } else if (types && types[0] == '@') {
-                imp = imp_implementationWithBlock(^id(__unused id self) {
-                    static int wn = 0; if (wn++ < 20) HLog(@"watch-nuller -> nil -%@", NSStringFromSelector(sel));
+                __block IMP origImp = method_getImplementation(ms[i]);
+                imp = imp_implementationWithBlock(^id(id self, void *a, void *b, void *c, void *d) {
+                    static int wn = 0;
+                    BOOL log = (wn++ < 20);
+                    void *args[4] = { a, b, c, d };
+                    if (log && canCallOrig && origImp) {
+                        // what would installd have gotten? (diagnostic only; result discarded)
+                        @try {
+                            NSError *oe = nil;
+                            void *oargs[4] = { a, b, c, d };
+                            if (hasErrOut && errIdx < 4) oargs[errIdx] = (void *)&oe;
+                            id r = ((id (*)(id, SEL, void *, void *, void *, void *))origImp)(self, sel, oargs[0], oargs[1], oargs[2], oargs[3]);
+                            HLog(@"watch-nuller: real -%@ = %@ err=%@ %ld", NSStringFromSelector(sel),
+                                 r ? NSStringFromClass([r class]) : @"nil", oe.domain ?: @"-", (long)oe.code);
+                        } @catch (NSException *e) {
+                            HLog(@"watch-nuller: real -%@ threw %@", NSStringFromSelector(sel), e.name);
+                        }
+                    }
+                    if (hasErrOut && errIdx < 4 && args[errIdx]) {
+                        *(NSError * __autoreleasing *)args[errIdx] =
+                            [NSError errorWithDomain:NSPOSIXErrorDomain code:ENOENT userInfo:nil];
+                    }
+                    if (log) HLog(@"watch-nuller -> nil%@ -%@", hasErrOut ? @" + ENOENT" : @"", NSStringFromSelector(sel));
                     return nil;
                 });
             } else {
