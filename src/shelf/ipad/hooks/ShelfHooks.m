@@ -77,33 +77,19 @@ static BOOL IsWatchBundle(id bundle) {
     return NO;
 }
 
-static NSString *BundlePath(id bundle) {
-    @try {
-        id url = [bundle respondsToSelector:@selector(bundleURL)] ? [bundle valueForKey:@"bundleURL"] : nil;
-        return [url isKindOfClass:NSURL.class] ? [url path] : nil;
-    } @catch (__unused id e) { return nil; }
-}
-
-// iOS 15 can't install a newer-format Apple Watch app (it has no watchOS 10 to compare against),
-// and an iPad can't use one anyway. When installd checks the main app in its temporary staging
-// copy, take the Watch folder out of that copy before installd ever looks at it.
-static void StripWatchFromStaging(id bundle) {
-    NSString *p = BundlePath(bundle);
-    if (![p containsString:@"installd.staging"] || ![p hasSuffix:@".app"] ||
-        ![p.stringByDeletingLastPathComponent.lastPathComponent isEqualToString:@"Payload"]) return;
-    NSFileManager *fm = NSFileManager.defaultManager;
-    for (NSString *dir in @[ @"Watch", @"com.apple.WatchPlaceholder" ]) {
-        NSString *w = [p stringByAppendingPathComponent:dir];
-        if (![fm fileExistsAtPath:w]) continue;
-        NSError *e = nil;
-        BOOL ok = [fm removeItemAtPath:w error:&e];
-        HLog(@"%@ %@ from %@%@", ok ? @"removed" : @"couldn't remove", dir, p.lastPathComponent, ok ? @"" : [@": " stringByAppendingString:e.localizedDescription]);
-    }
-}
+// We used to physically remove the Watch folder from installd's staging copy. That broke the
+// main app's code signature (its _CodeSignature seal covers Watch/, so iOS 15 then rejected the
+// whole install: "A signed resource has been added, modified, or deleted", MIInstallerErrorDomain
+// 13), and removing the placeholder tripped a second check (MIInstallerErrorDomain 85: "No
+// WatchKit 2.0 placeholder found"). WhatsApp hit both. Instead of touching the bundle, we now
+// leave it exactly as Apple signed it and neuter installd's Watch *validation* methods below
+// (IsWatchValidation), so installd skips the watch app without ever invalidating the seal.
 
 static BOOL Shelf_osCheck(id self, SEL _cmd, IMP orig, void *a, void *b, void *c, void *d) {
+    // The main app's OS check is forced YES (so an iOS-27 app installs on iOS 15). A real Apple
+    // Watch bundle keeps its real answer, so installd marks it not-applicable and skips it rather
+    // than trying to install a watchOS-10 app this device can't run.
     BOOL watch = IsWatchBundle(self);
-    if (!watch) StripWatchFromStaging(self);
     if (watch) {
         static int wl = 0;
         if (wl++ < 10) HLog(@"watch bundle: real -%@", NSStringFromSelector(_cmd));
@@ -122,6 +108,17 @@ static BOOL IsOSCheck(NSString *sel) {
     return ([s containsString:@"applicabletocurrentosversion"] ||
             [s containsString:@"applicabletoosversion"] ||
             [s containsString:@"minimumosversion"]) && [s hasSuffix:@"error:"];
+}
+
+// installd's Apple-Watch validation/verification methods. iOS 15 can't make sense of a newer
+// WatchKit app (the "Have 8.9999; need 10.0" version failure, error 92, and friends) and the iPad
+// can't run one anyway, so we force every one of these to succeed. They're all watch-scoped — the
+// main app's own resource/signature validation (_validateBundle:validatingResources:...) has no
+// "watch" in its name and is left completely alone, so the main app still passes its real checks.
+static BOOL IsWatchValidation(NSString *sel) {
+    NSString *s = sel.lowercaseString;
+    if (![s containsString:@"watch"] || ![s hasSuffix:@"error:"]) return NO;
+    return [s containsString:@"valid"] || [s containsString:@"verif"] || [s containsString:@"allowed"];
 }
 
 static BOOL gInstalldHooked;
@@ -157,6 +154,20 @@ static void HookInstalldClass(Class cls) {
             orig = method_getImplementation(ms[i]);          // set before installing so callers never see NULL
             orig = method_setImplementation(ms[i], imp);
             HLog(@"hooked %@ -%@", NSStringFromClass(cls), name);
+            __atomic_store_n(&gInstalldHooked, YES, __ATOMIC_RELEASE);
+        } else if (IsWatchValidation(name) && returnsBool) {
+            // Force watch validation to pass. We don't call the original and don't read any args,
+            // so the block needs no forwarder: imp_implementationWithBlock hands it (self, <args>)
+            // with _cmd dropped, and ignoring the trailing args is safe on arm64. The NSError** out
+            // param is left as the caller set it (nil) — callers only read it when the result is NO.
+            SEL sel = method_getName(ms[i]);
+            IMP imp = imp_implementationWithBlock(^BOOL(__unused id self) {
+                static int wv = 0;
+                if (wv++ < 20) HLog(@"watch-validation forced pass -%@", NSStringFromSelector(sel));
+                return YES;
+            });
+            method_setImplementation(ms[i], imp);
+            HLog(@"hooked (pass) %@ -%@", NSStringFromClass(cls), name);
             __atomic_store_n(&gInstalldHooked, YES, __ATOMIC_RELEASE);
         }
     }
