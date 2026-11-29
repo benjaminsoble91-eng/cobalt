@@ -30,6 +30,19 @@ void SHLog(NSString *fmt, ...) {
     }
 }
 
+#pragma mark - step tracking
+
+static NSString *gStep; static NSDate *gStepAt;
+void SHStep(NSString *step) {
+    @synchronized ([SHConfig class]) { gStep = [step copy]; gStepAt = [NSDate date]; }
+}
+NSString *SHCurrentStep(NSTimeInterval *secs) {
+    @synchronized ([SHConfig class]) {
+        if (secs) *secs = gStepAt ? -[gStepAt timeIntervalSinceNow] : 0;
+        return gStep;
+    }
+}
+
 #pragma mark - config
 
 @implementation SHConfig

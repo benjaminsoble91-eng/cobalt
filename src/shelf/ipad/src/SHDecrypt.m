@@ -172,6 +172,8 @@ NSError *SHDecryptBundle(NSString *installedApp, NSString *outApp, NSUInteger *d
     [fm removeItemAtPath:outApp error:nil];
     [fm createDirectoryAtPath:outApp.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
     NSError *err = nil;
+    SHStep([@"copying " stringByAppendingString:installedApp.lastPathComponent]);
+    NSDate *t0 = [NSDate date];
     if (![fm copyItemAtPath:installedApp toPath:outApp error:&err])
         return SHErr(@"copy bundle: %@", err.localizedDescription);
 
@@ -180,13 +182,25 @@ NSError *SHDecryptBundle(NSString *installedApp, NSString *outApp, NSUInteger *d
     [fm removeItemAtPath:[outApp stringByAppendingPathComponent:@"com.apple.WatchPlaceholder"] error:nil];
 
     NSUInteger count = 0;
-    // relative paths: iOS reports /var as /private/var, so never slice absolute paths
-    NSDirectoryEnumerator *en = [fm enumeratorAtPath:outApp];
-    for (NSString *rel in en) {
-        NSDictionary *attrs = en.fileAttributes;
-        if (![attrs.fileType isEqualToString:NSFileTypeRegular] || attrs.fileSize < 0x4000) continue;
+    SHLog(@"  copied app in %.0fs", -[t0 timeIntervalSinceNow]);
+    // relative paths (iOS reports /var as /private/var, so never slice absolute paths), and
+    // symlinks are never followed (a symlinked folder could make the walk go in circles)
+    NSURL *root = [NSURL fileURLWithPath:outApp isDirectory:YES];
+    NSArray *keys = @[NSURLIsRegularFileKey, NSURLIsSymbolicLinkKey, NSURLFileSizeKey];
+    NSDirectoryEnumerator *en = [fm enumeratorAtURL:root includingPropertiesForKeys:keys
+                                            options:NSDirectoryEnumerationProducesRelativePathURLs errorHandler:nil];
+    for (NSURL *u in en) {
+        NSNumber *reg = nil, *lnk = nil, *size = nil;
+        [u getResourceValue:&reg forKey:NSURLIsRegularFileKey error:nil];
+        [u getResourceValue:&lnk forKey:NSURLIsSymbolicLinkKey error:nil];
+        [u getResourceValue:&size forKey:NSURLFileSizeKey error:nil];
+        if (lnk.boolValue) { [en skipDescendants]; continue; }
+        if (!reg.boolValue || size.unsignedLongLongValue < 0x4000) continue;
+        NSString *rel = u.relativePath;
+        if (!rel.length) continue;
         NSString *dst = [outApp stringByAppendingPathComponent:rel];
         NSString *src = [installedApp stringByAppendingPathComponent:rel];
+        SHStep([@"decrypting " stringByAppendingString:rel]);
         BOOL enc = NO;
         NSError *e = SHDecryptFile(src, dst, &enc);
         if (e) return e;

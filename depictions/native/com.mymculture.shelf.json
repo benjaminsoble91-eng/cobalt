@@ -65,7 +65,7 @@
         {
           "class": "DepictionTableTextView",
           "title": "Version",
-          "text": "1.5"
+          "text": "1.5.1"
         },
         {
           "class": "DepictionTableTextView",
@@ -107,6 +107,17 @@
       "tabname": "Changelog",
       "class": "DepictionStackView",
       "views": [
+        {
+          "class": "DepictionSubheaderView",
+          "title": "1.5.1",
+          "useBoldText": true,
+          "useBottomMargin": false
+        },
+        {
+          "class": "DepictionMarkdownView",
+          "markdown": "- Fixed big apps (Reddit) stalling at Decrypting: disk I/O is no longer throttled, and the bundle walk never follows symlinks.\n- Stall watchdog: the log says what shelfd is on every 2 minutes, and a step stuck for 25 minutes is skipped instead of blocking the queue.",
+          "useSpacing": true
+        },
         {
           "class": "DepictionSubheaderView",
           "title": "1.5",
