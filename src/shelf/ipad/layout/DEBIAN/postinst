@@ -9,5 +9,7 @@ launchctl load /var/jb/Library/LaunchDaemons/com.shelf.shelfd.plist
 # restart the store daemons so ShelfHooks gets injected
 rm -f /var/tmp/shelfhooks.log; touch /var/tmp/shelfhooks.log; chmod 666 /var/tmp/shelfhooks.log
 killall -9 appstored itunesstored installd 2>/dev/null
+# respring so the auto-confirm hook loads into SpringBoard
+killall -9 SpringBoard 2>/dev/null
 echo "Shelf installed. Open Settings > Shelf to connect your GitHub repo."
 exit 0
