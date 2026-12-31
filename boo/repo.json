@@ -34,6 +34,17 @@
    "file": "packages/app.cobaltrepo.midnight-1.0.0.json",
    "sha256": "896dfb9d448c764daf942145b451735ebe900ad44e42faa47b84f0525d47b326",
    "icon": "icons/app.cobaltrepo.midnight.png"
+  },
+  {
+   "id": "app.cobaltrepo.crescent",
+   "name": "Crescent",
+   "version": "1.0.1",
+   "author": "Eugene",
+   "description": "A clean, simple Lock Screen: the date, a big clock and one line for the battery, the moon, a greeting or your own words. Pick the font, color, side and size. Inspired by Lunar. Leave jinsb open in the app switcher.",
+   "section": "Lock Screen",
+   "file": "packages/app.cobaltrepo.crescent-1.0.1.json",
+   "sha256": "77dbe8dd7ea8a81a4c89307d5bfb6d59caa6911687b84bebfe675c4afc3f2b43",
+   "icon": "icons/app.cobaltrepo.crescent.png"
   }
  ],
  "icon": "icon.png"

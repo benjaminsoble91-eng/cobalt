@@ -1,0 +1,188 @@
+{
+ "id": "app.cobaltrepo.crescent",
+ "name": "Crescent",
+ "version": "1.0.0",
+ "author": "Eugene",
+ "description": "A clean, simple Lock Screen: the date, a big clock and one line for the battery, the moon, a greeting or your own words. Pick the font, color, side and size. Inspired by Lunar. Leave jinsb open in the app switcher.",
+ "section": "Lock Screen",
+ "prefs": [
+  {
+   "key": "align",
+   "title": "Side",
+   "kind": "choice",
+   "options": [
+    "Left",
+    "Center",
+    "Right"
+   ],
+   "default": "Left"
+  },
+  {
+   "key": "line",
+   "title": "Bottom line",
+   "kind": "choice",
+   "options": [
+    "Battery",
+    "Moon phase",
+    "Greeting",
+    "My text",
+    "Nothing"
+   ],
+   "default": "Moon phase"
+  },
+  {
+   "key": "text",
+   "title": "My text, or your name for the greeting",
+   "kind": "text",
+   "default": ""
+  },
+  {
+   "key": "icons",
+   "title": "Icon in the bottom line",
+   "kind": "switch",
+   "default": true
+  },
+  {
+   "key": "format",
+   "title": "Clock",
+   "kind": "choice",
+   "options": [
+    "12-hour",
+    "24-hour"
+   ],
+   "default": "12-hour"
+  },
+  {
+   "key": "seconds",
+   "title": "Show seconds",
+   "kind": "switch",
+   "default": false
+  },
+  {
+   "key": "ampm",
+   "title": "Show AM/PM",
+   "kind": "switch",
+   "default": false
+  },
+  {
+   "key": "dateStyle",
+   "title": "Date",
+   "kind": "choice",
+   "options": [
+    "Full",
+    "Short",
+    "Day only",
+    "Hidden"
+   ],
+   "default": "Full"
+  },
+  {
+   "key": "font",
+   "title": "Font",
+   "kind": "choice",
+   "options": [
+    "Rounded",
+    "Standard",
+    "Serif",
+    "Mono"
+   ],
+   "default": "Rounded"
+  },
+  {
+   "key": "weight",
+   "title": "Clock weight",
+   "kind": "choice",
+   "options": [
+    "Thin",
+    "Light",
+    "Regular",
+    "Medium",
+    "Semibold",
+    "Bold",
+    "Heavy"
+   ],
+   "default": "Semibold"
+  },
+  {
+   "key": "color",
+   "title": "Color",
+   "kind": "choice",
+   "options": [
+    "White",
+    "Lavender",
+    "Ice",
+    "Mint",
+    "Gold",
+    "Rose",
+    "Black"
+   ],
+   "default": "White"
+  },
+  {
+   "key": "size",
+   "title": "Clock size",
+   "kind": "slider",
+   "min": 40,
+   "max": 150,
+   "step": 2,
+   "default": 92
+  },
+  {
+   "key": "small",
+   "title": "Small text size",
+   "kind": "slider",
+   "min": 12,
+   "max": 32,
+   "step": 1,
+   "default": 18
+  },
+  {
+   "key": "top",
+   "title": "Move up or down",
+   "kind": "slider",
+   "min": -80,
+   "max": 400,
+   "step": 5,
+   "default": 0
+  },
+  {
+   "key": "side",
+   "title": "Space at the sides",
+   "kind": "slider",
+   "min": 0,
+   "max": 80,
+   "step": 2,
+   "default": 24
+  },
+  {
+   "key": "gap",
+   "title": "Space between lines",
+   "kind": "slider",
+   "min": -20,
+   "max": 30,
+   "step": 1,
+   "default": 2
+  },
+  {
+   "key": "faint",
+   "title": "Small text visibility (%)",
+   "kind": "slider",
+   "min": 20,
+   "max": 100,
+   "step": 5,
+   "default": 80
+  },
+  {
+   "key": "shadow",
+   "title": "Soft shadow",
+   "kind": "switch",
+   "default": true
+  },
+  {
+   "key": "n",
+   "title": "If Apple's own Lock Screen widgets overlap, take them off the wallpaper or move Crescent down.",
+   "kind": "note"
+  }
+ ],
+ "script": "// Crescent - a small, clean Lock Screen: the date, a big clock and one line of your choice.\n//\n// The three lines live inside iOS's own clock view, so they move and fade with the Lock Screen. iOS's clock is only made\n// transparent, never removed, and only once our lines are really there. If jinsb goes away the lines hide themselves\n// and iOS shows its clock again the next time the Lock Screen changes.\nconst CLOCK = \"SBFLockScreenDateView\", TAG = 7302710, W = Number(device.width) || 393;\nconst WEIGHT = { Thin: -0.6, Light: -0.4, Regular: 0, Medium: 0.23, Semibold: 0.3, Bold: 0.4, Heavy: 0.56 };\nconst DESIGN = { Rounded: \"NSCTFontUIFontDesignRounded\", Serif: \"NSCTFontUIFontDesignSerif\", Mono: \"NSCTFontUIFontDesignMonospaced\" };\nconst COLOR = { White: [1, 1, 1], Lavender: [0.80, 0.70, 1], Ice: [0.68, 0.88, 1], Mint: [0.66, 0.96, 0.82], Gold: [1, 0.85, 0.52], Rose: [1, 0.70, 0.78], Black: [0, 0, 0] };\nconst ALIGN = { Left: 0, Center: 1, Right: 2 };\nlet on = true, change = 0, ticks = 0;\nlet faces = [];                                              // { id, view, box, date, time, extra, icon, width, shown, alpha }\n\nconst num = (key, usual) => { const v = pref(key), n = Number(v); return v === null || v === undefined || v === \"\" || !isFinite(n) ? usual : n; };\nconst pick = (table, key, usual) => { const v = table[String(pref(key))]; return v === undefined ? table[usual] : v; };\nconst idOf = o => String(o.hash());\nconst guarded = (what, run) => { try { return run(); } catch (e) { log(\"Crescent:\", what, String(e)); return undefined; } };\n\n// ---- what the lines say ----\nconst two = n => String(n).padStart(2, \"0\");\nfunction timeText(d) {\n  const h = d.getHours(), day = pref(\"format\") === \"24-hour\";\n  let s = (day ? two(h) : String(h % 12 || 12)) + \":\" + two(d.getMinutes());\n  if (pref(\"seconds\")) s += \":\" + two(d.getSeconds());\n  return !day && pref(\"ampm\") ? s + (h < 12 ? \" AM\" : \" PM\") : s;\n}\nfunction dateText(d) {\n  const style = pref(\"dateStyle\");\n  if (style === \"Hidden\") return \"\";\n  const o = style === \"Short\" ? { weekday: \"short\", month: \"short\", day: \"numeric\" } : style === \"Day only\" ? { weekday: \"long\" } : { weekday: \"long\", month: \"long\", day: \"numeric\" };\n  return d.toLocaleDateString(undefined, o);\n}\nconst PHASES = [[\"New moon\", \"new.moon\"], [\"Waxing crescent\", \"waxing.crescent\"], [\"First quarter\", \"first.quarter\"], [\"Waxing gibbous\", \"waxing.gibbous\"],\n  [\"Full moon\", \"full.moon\"], [\"Waning gibbous\", \"waning.gibbous\"], [\"Last quarter\", \"last.quarter\"], [\"Waning crescent\", \"waning.crescent\"]];\nfunction moon(d) {                                           // mean phase: counted from the new moon of 6 January 2000, 18:14 UTC\n  const month = 29.530588853, age = (((d.getTime() - Date.UTC(2000, 0, 6, 18, 14)) / 864e5) % month + month) % month;\n  const p = PHASES[Math.round(age / month * 8) % 8];\n  return [p[0], \"moonphase.\" + p[1]];\n}\nfunction battery() {\n  const dev = cls(\"UIDevice\").currentDevice();\n  if (!dev.isBatteryMonitoringEnabled()) dev.setBatteryMonitoringEnabled_(true);\n  const level = Number(dev.batteryLevel()), state = Number(dev.batteryState());\n  if (level < 0) return [\"\", \"\"];\n  const n = Math.round(level * 100), full = [0, 25, 50, 75, 100].reduce((a, b) => Math.abs(b - n) < Math.abs(a - n) ? b : a);\n  return [n + \"%\", state === 2 || state === 3 ? \"battery.100percent.bolt\" : full === 100 ? \"battery.100percent\" : \"battery.\" + full + \"percent\"];\n}\nfunction greeting(d) {\n  const h = d.getHours(), name = String(pref(\"text\") || \"\").trim(), end = name ? \", \" + name : \"\";\n  return h >= 5 && h < 12 ? [\"Good morning\" + end, \"sun.max.fill\"] : h >= 12 && h < 18 ? [\"Good afternoon\" + end, \"sun.max.fill\"] : h >= 18 && h < 22 ? [\"Good evening\" + end, \"moon.stars.fill\"] : [\"Good night\" + end, \"moon.zzz.fill\"];\n}\nfunction extraText(d) {\n  const r = { \"Battery\": battery, \"Moon phase\": moon, \"Greeting\": greeting, \"My text\": () => [String(pref(\"text\") || \"\"), \"\"] }[pref(\"line\")];\n  const found = r ? r(d) : [\"\", \"\"];\n  return pref(\"icons\") ? found : [found[0], \"\"];\n}\n\n// ---- the lines ----\nfunction font(size, weight) {\n  // digits of one width, or the clock would twitch every second\n  const plain = cls(\"UIFont\").call(\"monospacedDigitSystemFontOfSize:weight:\", size, weight), design = DESIGN[pref(\"font\")];\n  if (!design) return plain;\n  const d = plain.fontDescriptor().call(\"fontDescriptorWithDesign:\", design);\n  return d ? cls(\"UIFont\").call(\"fontWithDescriptor:size:\", d, size) : plain;\n}\nfunction make(name) {\n  const v = cls(name).alloc().initWithFrame_([0, 0, 10, 10]);\n  v.setUserInteractionEnabled_(false);\n  return v;\n}\nfunction shade(v) {\n  const l = v.layer();\n  l.setShadowOffset_([0, 1]);\n  l.setShadowRadius_(6);\n  l.setShadowOpacity_(pref(\"shadow\") ? 0.35 : 0);\n}\n\nfunction create(view) {\n  const old = view.viewWithTag_(TAG);                        // from an earlier run of jinsb\n  if (old) old.removeFromSuperview();\n  const f = { id: idOf(view), view, box: make(\"UIView\"), date: make(\"UILabel\"), time: make(\"UILabel\"), extra: make(\"UILabel\"), icon: make(\"UIImageView\"), width: 0, shown: {}, alpha: [1, 1] };\n  f.box.setTag_(TAG);\n  f.icon.setContentMode_(1);\n  for (const v of [f.date, f.time, f.extra, f.icon]) f.box.addSubview_(v);\n  for (const v of [f.date, f.time, f.extra]) { v.setAdjustsFontSizeToFitWidth_(true); v.setMinimumScaleFactor_(0.4); }\n  style(f);\n  view.addSubview_(f.box);\n  whenGone(f.box, \"setHidden:\", 1);\n  return f;\n}\n\nfunction style(f) {\n  const bounds = f.view.bounds(), wide = bounds[2] >= 200 ? bounds[2] : W, side = num(\"side\", 24), width = wide - 2 * side;\n  const size = num(\"size\", 92), small = num(\"small\", 18), gap = num(\"gap\", 2), weight = pick(WEIGHT, \"weight\", \"Semibold\");\n  const c = pick(COLOR, \"color\", \"White\"), color = a => cls(\"UIColor\").call(\"colorWithRed:green:blue:alpha:\", c[0], c[1], c[2], a);\n  const row = Math.ceil(small * 1.35), clock = Math.ceil(size * 1.12), dated = pref(\"dateStyle\") !== \"Hidden\", faint = num(\"faint\", 80) / 100;\n  let y = 0;\n  f.date.setFrame_([0, 0, width, row]);\n  if (dated) y += row + gap;\n  f.time.setFrame_([0, y, width, clock]);\n  y += clock + gap;\n  f.low = { y, row, small, width };\n  f.box.setFrame_([side, num(\"top\", 0), width, y + row]);\n  f.date.setFont_(font(small, WEIGHT.Semibold));\n  f.time.setFont_(font(size, weight));\n  f.extra.setFont_(font(small, WEIGHT.Semibold));\n  const align = pick(ALIGN, \"align\", \"Left\");\n  f.date.setTextAlignment_(align);\n  f.time.setTextAlignment_(align);\n  f.extra.setTextAlignment_(0);\n  f.align = align;\n  f.date.setTextColor_(color(faint));\n  f.time.setTextColor_(color(1));\n  f.extra.setTextColor_(color(faint));\n  f.icon.setTintColor_(color(faint));\n  for (const v of [f.date, f.time, f.extra, f.icon]) shade(v);\n  f.width = bounds[2];\n  f.shown = {};                                              // write everything again\n}\n\nfunction write(f, now) {\n  const put = (key, text, label) => { if (f.shown[key] === text) return false; label.setText_(text); f.shown[key] = text; return true; };\n  put(\"time\", now.time, f.time);\n  put(\"date\", now.date, f.date);\n  const [text, symbol] = now.extra, before = f.shown.symbol;\n  if (!put(\"extra\", text, f.extra) && before === symbol) return;\n  f.shown.symbol = symbol;\n  const image = symbol ? cls(\"UIImage\").call(\"systemImageNamed:\", symbol) : null, { y, row, small, width } = f.low;\n  f.icon.setHidden_(!image);\n  if (image) f.icon.setImage_(image);\n  // the symbol and the text are placed as one\n  const s = image ? image.size() : [0, 0], tall = small * 0.95, wide = image ? Math.min(Math.ceil(tall * s[0] / (s[1] || 1)), small * 2) : 0, space = image && text ? 6 : 0;\n  const words = text ? Math.min(Math.ceil(f.extra.sizeThatFits_([width, row])[0]) + 1, width - wide - space) : 0;\n  const x = (width - wide - space - words) * [0, 0.5, 1][f.align];\n  f.icon.setFrame_([x, y + (row - tall) / 2, wide, tall]);\n  f.extra.setFrame_([x + wide + space, y, words, row]);\n}\nlet line = [\"\", \"\"], lineAt = \"\", lineTick = 0;         // the bottom line is asked for every five seconds at most, never once per frame of a swipe\nfunction current() {\n  const d = new Date(), minute = d.getHours() + \":\" + d.getMinutes();\n  if (lineAt !== minute || ticks - lineTick >= 5) { line = guarded(\"line\", () => extraText(d)) || [\"\", \"\"]; lineAt = minute; lineTick = ticks; }\n  return { time: timeText(d), date: dateText(d), extra: line };\n}\n\n// ---- iOS's clock ----\n// iOS says how visible its time and its date are whenever the Lock Screen changes. Ours take those values, iOS's get 0.\nfunction fade(f, time, date) {\n  if (f.alpha[0] === time && f.alpha[1] === date) return;\n  f.alpha = [time, date];\n  f.time.setAlpha_(time);\n  for (const v of [f.date, f.extra, f.icon]) v.setAlpha_(date);\n}\nfunction attach(view) {\n  const id = idOf(view), have = faces.find(f => f.id === id);\n  if (have) return have;\n  const f = create(view);\n  write(f, current());\n  faces = faces.filter(o => guarded(\"old clock\", () => !!o.view.superview())).concat(f);      // iOS may have made a new clock\n  return f;\n}\nfunction cover(view) { view.call(\"setTimeAlpha:subtitleAlpha:\", 1, 1); view.call(\"_updateLabelAlpha\"); }                 // goes through the hook below\n\nhook(CLOCK, \"setTimeAlpha:subtitleAlpha:\", (self, orig, time, date) => {\n  const id = on ? idOf(self) : \"\", f = on && faces.find(o => o.id === id);\n  if (!f) return orig();                                     // no lines of ours in this clock: iOS keeps its own\n  orig(0, 0);\n  guarded(\"fade\", () => { fade(f, time, date); if (time > 0) write(f, current()); });\n});\nhook(CLOCK, \"setProminentDisplayViewController:\", (self, orig) => {\n  orig();\n  if (on && faces.length) guarded(\"clock\", () => self.call(\"_updateLabelAlpha\"));\n});\nhook(\"CSCoverSheetView\", \"setDateView:\", (self, orig, view) => {\n  orig();\n  if (on && view) guarded(\"new clock\", () => { attach(view); cover(view); });\n});\n\nfunction start() {\n  for (const view of views(CLOCK)) guarded(\"start\", () => { attach(view); cover(view); });\n  log(\"Crescent: on\", faces.length, \"clock(s). None yet is fine, it joins the next time you lock.\");\n}\nfunction stop() {\n  const old = faces;\n  faces = [];\n  for (const f of old) guarded(\"stop\", () => { f.box.removeFromSuperview(); cover(f.view); });\n}\n\nevery(1, () => {\n  if (!on || !faces.length) return;\n  ticks++;\n  const now = current();\n  for (const f of faces) guarded(\"tick\", () => {\n    if (ticks % 5 === 0) {\n      if (f.box.isHidden()) f.box.setHidden_(false);         // jinsb was away for a moment\n      if (f.view.bounds()[2] !== f.width) style(f);\n    }\n    write(f, now);\n  });\n});\nonPrefs(() => {                                              // a slider sends many changes: use the last one\n  const mine = ++change;\n  after(0.25, () => {\n    if (!on || mine !== change) return;\n    lineAt = \"\";\n    for (const f of faces) guarded(\"settings\", () => { style(f); write(f, current()); });\n  });\n});\nonSwitch(value => { on = !!value; change++; if (on) start(); else stop(); });\nafter(0.5, () => { if (on) start(); });\n"
+}
