@@ -45,6 +45,17 @@
    "file": "packages/app.cobaltrepo.crescent-1.0.1.json",
    "sha256": "77dbe8dd7ea8a81a4c89307d5bfb6d59caa6911687b84bebfe675c4afc3f2b43",
    "icon": "icons/app.cobaltrepo.crescent.png"
+  },
+  {
+   "id": "app.cobaltrepo.softbar",
+   "name": "Softbar",
+   "version": "1.0.0",
+   "author": "Eugene",
+   "description": "Puts the text of the status bar, like the time, carrier, 5G and battery number, in the rounded font of Crescent's clock. Works on the Home Screen, the Lock Screen and in apps. Leave jinsb open in the app switcher.",
+   "section": "Status Bar",
+   "file": "packages/app.cobaltrepo.softbar-1.0.0.json",
+   "sha256": "d658f8b476c7a5e227e88b5a48a00f0ee6d68278b8af46ebe33a37a074041cb9",
+   "icon": "icons/app.cobaltrepo.softbar.png"
   }
  ],
  "icon": "icon.png"

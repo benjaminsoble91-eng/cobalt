@@ -1,0 +1,27 @@
+{
+ "id": "app.cobaltrepo.softbar",
+ "name": "Softbar",
+ "version": "1.0.0",
+ "author": "Eugene",
+ "description": "Puts the text of the status bar, like the time, carrier, 5G and battery number, in the rounded font of Crescent's clock. Works on the Home Screen, the Lock Screen and in apps. Leave jinsb open in the app switcher.",
+ "section": "Status Bar",
+ "prefs": [
+  {
+   "key": "font",
+   "title": "Font",
+   "kind": "choice",
+   "options": [
+    "Rounded",
+    "Serif",
+    "Mono"
+   ],
+   "default": "Rounded"
+  },
+  {
+   "key": "n",
+   "title": "Rounded is the one Crescent uses. The size and weight stay as iOS sets them.",
+   "kind": "note"
+  }
+ ],
+ "script": "// Softbar - the text of the status bar in the rounded font of Crescent's clock.\n//\n// Every text of the status bar (time, carrier, 5G, ...) is a label of one class, also while an app is in front. iOS\n// styles a label again whenever its look changes; right after that the same font is put back in the chosen design, in\n// the size and weight iOS picked. Text with two lines or two sizes (\"5G UC\", the date of \"2nd\") keeps its sizes.\nconst TEXT = \"STUIStatusBarStringView\", BATTERY = [\"_UIBatteryView\", \"_UIStaticBatteryView\", \"STUIStatusBarBatteryView\"];\nconst DESIGN = { Rounded: \"NSCTFontUIFontDesignRounded\", Serif: \"NSCTFontUIFontDesignSerif\", Mono: \"NSCTFontUIFontDesignMonospaced\" }, STOCK = \"NSCTFontUIFontDesignDefault\";\nlet on = true, busy = false, change = 0, errors = 0, made = {};\n\nconst guarded = (what, run) => { try { return run(); } catch (e) { if (errors++ < 10) log(\"Softbar:\", what, String(e)); return undefined; } };\nconst wanted = () => on ? DESIGN[String(pref(\"font\"))] || DESIGN.Rounded : STOCK;\nconst nameOf = font => String(font.fontName()) + \" \" + Number(font.pointSize()).toFixed(2);\n\n// The same font in the wanted design; null if it is not the system font or already right.\nfunction other(font) {\n  const design = wanted(), name = nameOf(font), key = design + \" \" + name;\n  if (key in made) return made[key];\n  let result = null;\n  if (/^\\.|^SF/.test(name)) {\n    const d = font.fontDescriptor().call(\"fontDescriptorWithDesign:\", design), f = d ? cls(\"UIFont\").call(\"fontWithDescriptor:size:\", d, font.pointSize()) : null;\n    if (f && nameOf(f) !== name) result = f;\n  }\n  return made[key] = result;\n}\n\nfunction dress(label) {\n  if (busy) return;                                          // our own change comes through the hooks as well\n  busy = true;\n  try {\n    const text = label.attributedText(), length = text ? Number(text.length()) : 0;\n    const at = i => text.call(\"attribute:atIndex:effectiveRange:\", \"NSFont\", i, 0);\n    const first = length ? at(0) : null, last = length ? at(length - 1) : null;\n    if (first && last && nameOf(first) !== nameOf(last) && length <= 60) {\n      const copy = cls(\"NSMutableAttributedString\").alloc().initWithAttributedString_(text);\n      let changed = false;\n      for (let i = 0; i < length; i++) {\n        const font = at(i), to = font && other(font);\n        if (to) { copy.call(\"addAttribute:value:range:\", \"NSFont\", to, [i, 1]); changed = true; }\n      }\n      if (changed) label.setAttributedText_(copy);\n      return;\n    }\n    const font = label.font(), to = font && other(font);\n    if (to) label.setFont_(to);\n  } finally { busy = false; }\n}\n\n// the number inside the battery\nfunction inside(view, depth) {\n  for (const v of view.subviews() || []) {\n    if (v.isKindOfClass_(cls(\"UILabel\"))) guarded(\"battery\", () => dress(v));\n    else if (depth) inside(v, depth - 1);\n  }\n}\n\nfor (const selector of [\"applyStyleAttributes:\", \"setAttributedText:\"]) hook(TEXT, selector, (self, orig) => {\n  orig();\n  if (on && !busy) guarded(\"text\", () => dress(self));\n});\nif (cls(\"_UIBatteryView\")) hook(\"_UIBatteryView\", \"_updatePercentageFont\", (self, orig) => {\n  orig();\n  if (on) guarded(\"battery\", () => inside(self, 1));\n});\n\nfunction all() {\n  made = {};\n  const labels = views(TEXT);\n  for (const v of labels) guarded(\"text\", () => dress(v));\n  let batteries = 0;\n  for (const name of BATTERY) if (cls(name)) for (const v of views(name)) { batteries++; guarded(\"battery\", () => inside(v, 2)); }\n  return `${labels.length} texts, ${batteries} batteries`;\n}\nonPrefs(() => { const mine = ++change; after(0.2, () => { if (on && mine === change) all(); }); });\nonSwitch(value => { on = !!value; change++; all(); });\nafter(0.5, () => { if (on) log(\"Softbar: on,\", all()); });\n"
+}
