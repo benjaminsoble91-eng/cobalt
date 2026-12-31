@@ -56,6 +56,17 @@
    "file": "packages/app.cobaltrepo.softbar-1.0.0.json",
    "sha256": "d658f8b476c7a5e227e88b5a48a00f0ee6d68278b8af46ebe33a37a074041cb9",
    "icon": "icons/app.cobaltrepo.softbar.png"
+  },
+  {
+   "id": "app.cobaltrepo.greenline",
+   "name": "Green Line",
+   "version": "1.0.0",
+   "author": "Eugene",
+   "description": "A prank: a bright green line down the screen, as if the display is dying. It is over everything, stays when jinsb is closed, and doesn't show in screenshots, just like a real one. Turn the switch off or respring to fix your phone.",
+   "section": "Fun",
+   "file": "packages/app.cobaltrepo.greenline-1.0.0.json",
+   "sha256": "a6763600c86e664bb47a886828d8d59dc264f647b8691ad0a48c3e7c28ae226b",
+   "icon": "icons/app.cobaltrepo.greenline.png"
   }
  ],
  "icon": "icon.png"
