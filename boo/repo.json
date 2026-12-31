@@ -56,17 +56,6 @@
    "file": "packages/app.cobaltrepo.softbar-1.0.0.json",
    "sha256": "d658f8b476c7a5e227e88b5a48a00f0ee6d68278b8af46ebe33a37a074041cb9",
    "icon": "icons/app.cobaltrepo.softbar.png"
-  },
-  {
-   "id": "app.cobaltrepo.overcast",
-   "name": "Overcast",
-   "version": "1.0.0",
-   "author": "Eugene",
-   "description": "A calm grey theme: takes the color out of your app icons, widgets, badges, wallpaper and Control Center. Your own icons and layout stay. Pick how grey it gets and which parts change.",
-   "section": "Themes",
-   "file": "packages/app.cobaltrepo.overcast-1.0.0.json",
-   "sha256": "dbdfe7890780d7afd9adae563be294c24cbbcc90c50a91c300e18d5d101bc7a3",
-   "icon": "icons/app.cobaltrepo.overcast.png"
   }
  ],
  "icon": "icon.png"
