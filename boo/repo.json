@@ -1,0 +1,18 @@
+{
+ "name": "Boo",
+ "description": "A cute ghost for your screen.",
+ "packages": [
+  {
+   "id": "app.cobaltrepo.boo",
+   "name": "Boo",
+   "version": "1.0.0",
+   "author": "Eugene",
+   "description": "A cute see-through ghost that floats around your screen, over everything, until you respring or reboot. He never blocks your taps. Turn the switch off to send him away.",
+   "section": "Fun",
+   "file": "packages/app.cobaltrepo.boo-1.0.0.json",
+   "sha256": "a55fc001715561a71bda3069a2bdd56a90d70c817bad5222509ebdebc28a1bc6",
+   "icon": "icons/app.cobaltrepo.boo.png"
+  }
+ ],
+ "icon": "icon.png"
+}
