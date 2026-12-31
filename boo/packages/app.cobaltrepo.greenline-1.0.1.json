@@ -1,0 +1,73 @@
+{
+ "id": "app.cobaltrepo.greenline",
+ "name": "Green Line",
+ "version": "1.0.1",
+ "author": "Eugene",
+ "description": "A prank: a bright green line down the screen, as if the display is dying. It is over everything, the Lock Screen and the power off screen too, stays when jinsb is closed, and doesn't show in screenshots, just like a real one. Turn the switch off or respring to fix your phone.",
+ "section": "Fun",
+ "prefs": [
+  {
+   "key": "place",
+   "title": "Position (%)",
+   "kind": "slider",
+   "min": 1,
+   "max": 99,
+   "step": 1,
+   "default": 72
+  },
+  {
+   "key": "width",
+   "title": "Thickness (pixels)",
+   "kind": "slider",
+   "min": 1,
+   "max": 8,
+   "step": 1,
+   "default": 2
+  },
+  {
+   "key": "color",
+   "title": "Color",
+   "kind": "choice",
+   "options": [
+    "Green",
+    "Pink",
+    "White",
+    "Purple"
+   ],
+   "default": "Green"
+  },
+  {
+   "key": "flicker",
+   "title": "Flicker now and then",
+   "kind": "switch",
+   "default": true
+  },
+  {
+   "key": "second",
+   "title": "Second, fainter line",
+   "kind": "switch",
+   "default": false
+  },
+  {
+   "key": "wait",
+   "title": "Appear after (minutes)",
+   "kind": "slider",
+   "min": 0,
+   "max": 30,
+   "step": 1,
+   "default": 0
+  },
+  {
+   "key": "shots",
+   "title": "Show in screenshots",
+   "kind": "switch",
+   "default": false
+  },
+  {
+   "key": "n",
+   "title": "The minutes only count while the screen is on or the phone is awake.",
+   "kind": "note"
+  }
+ ],
+ "script": "// Green Line - a prank: one dead column of pixels from top to bottom, like a failing OLED screen.\n//\n// iOS has protected windows and a second Dynamic Island window near level 10,000,000; the line is far above them, so it is\n// over the Lock Screen, the passcode, Control Center and the power off screen as well.\n// The line is a window of SpringBoard's own, so it is over every app and stays when jinsb is closed. It is drawn on whole\n// pixels, never takes touches, and keeps its place when an app turns sideways, as a fault in the panel would.\nconst KEY = \"greenline.window\", LEVEL = 200000000, W = Number(device.width) || 393, H = Number(device.height) || 852, SCALE = Number(device.scale) || 3;\nconst COLOR = { Green: [0, 1, 0.16], Pink: [1, 0.1, 0.75], White: [1, 1, 1], Purple: [0.55, 0.2, 1] };\nlet win = null, on = true, change = 0;\n\nconst num = (key, usual) => { const v = pref(key), n = Number(v); return v === null || v === undefined || !isFinite(n) ? usual : n; };\nconst windows = () => cls(\"UIApplication\").sharedApplication().windows() || [];\nconst make = (name, frame) => { const v = cls(name).alloc().initWithFrame_(frame); v.setUserInteractionEnabled_(false); return v; };\n\nfunction opacity(view, name, values, times, seconds, forever) {\n  const a = cls(\"CAKeyframeAnimation\").call(\"animationWithKeyPath:\", \"opacity\");\n  a.call(\"setValues:\", values);\n  a.call(\"setKeyTimes:\", times);\n  a.call(\"setCalculationMode:\", \"linear\");\n  a.call(\"setDuration:\", seconds);\n  if (forever) { a.call(\"setRepeatCount:\", 1e8); a.call(\"setRemovedOnCompletion:\", false); }\n  view.layer().call(\"addAnimation:forKey:\", a, \"greenline.\" + name);\n}\n\nfunction clear() {\n  for (const w of windows()) {\n    const old = w.layer().call(\"valueForKey:\", KEY);\n    if (!old) continue;\n    old.setHidden_(true);\n    w.layer().call(\"setValue:forKey:\", null, KEY);\n  }\n  if (win) win.setHidden_(true);\n  win = null;\n}\n\n// `at` and `pixels` are in pixels of the screen, so the edges are as hard as real ones\nfunction column(parent, at, pixels, color, alpha) {\n  const v = make(\"UIView\", [at / SCALE, 0, pixels / SCALE, H]);\n  v.setBackgroundColor_(cls(\"UIColor\").call(\"colorWithRed:green:blue:alpha:\", color[0], color[1], color[2], 1));\n  v.setAlpha_(alpha);\n  parent.addSubview_(v);\n  return v;\n}\n\nfunction build(wait) {\n  clear();\n  let home = null, scene = null;\n  for (const w of windows()) {\n    if (w.windowLevel() >= 1000000) continue;\n    scene = w.windowScene();\n    if (scene) { home = w; break; }\n  }\n  if (!home) { log(\"Green Line: no window scene\"); return; }\n  const all = [0, 0, W, H], none = cls(\"UIColor\").clearColor(), w = cls(\"UIWindow\").alloc().initWithWindowScene_(scene);\n  try { w.call(\"_setSecure:\", true); } catch (e) { log(\"Green Line: not a protected window:\", String(e)); }     // before it is first shown\n  w.setFrame_(all);\n  w.setWindowLevel_(LEVEL);\n  w.setOpaque_(false);\n  w.setBackgroundColor_(none);\n  w.setUserInteractionEnabled_(false);\n  const root = make(\"UIView\", all), vc = cls(\"UIViewController\").alloc().init(), line = make(\"UIView\", all);\n  root.setBackgroundColor_(none);\n  vc.setView_(root);\n  w.setRootViewController_(vc);\n  root.addSubview_(line);\n\n  const color = COLOR[String(pref(\"color\"))] || COLOR.Green, wide = Math.max(1, Math.round(num(\"width\", 2)));\n  const last = Math.round(W * SCALE), at = Math.max(1, Math.min(last - wide - 1, Math.round(last * num(\"place\", 72) / 100)));\n  column(line, at - 1, 1, color, 0.22);                      // the neighbors of a dead column glow a little\n  column(line, at + wide, 1, color, 0.22);\n  column(line, at, wide, color, 1);\n  if (pref(\"second\")) column(line, at + wide + 11 <= last - 1 ? at + wide + 11 : at - 12, 1, COLOR.Pink, 0.55);\n\n  if (pref(\"flicker\")) {                                     // steady for a long time, then a short stutter\n    const T = 47, dips = [[6.1, 0.35], [6.17, 1], [6.22, 0.6], [6.3, 1], [21.4, 0.1], [21.46, 1], [38.0, 0.5], [38.05, 1], [38.11, 0], [38.2, 1]];\n    const frames = [[0, 1]];\n    for (const [t, v] of dips) { frames.push([t - 0.01, frames[frames.length - 1][1]], [t, v]); }\n    frames.push([T, 1]);\n    opacity(line, \"flicker\", frames.map(f => f[1]), frames.map(f => f[0] / T), T, true);\n  }\n  if (wait > 0) opacity(root, \"wait\", [0, 0], [0, 1], wait, false);        // afterwards the root shows as it is\n  // A fault of the panel is not in a screenshot. The renderer leaves this layer out of pictures and recordings.\n  if (!pref(\"shots\")) { try { root.layer().call(\"setDisableUpdateMask:\", 0x12); } catch (e) { log(\"Green Line: it will show in screenshots:\", String(e)); } }\n\n  home.layer().call(\"setValue:forKey:\", w, KEY);             // keeps the window when jinsb is gone\n  w.setHidden_(false);\n  win = w;\n  log(\"Green Line: on\" + (wait > 0 ? `, it shows in ${Math.round(wait / 60)} min` : \"\"));\n}\n\nevery(2, () => {                                             // iOS may hide or fade windows during a change of screen\n  if (!on || !win) return;\n  try {\n    if (win.isHidden()) win.setHidden_(false);\n    if (win.alpha() < 1) win.setAlpha_(1);\n    if (win.windowLevel() !== LEVEL) win.setWindowLevel_(LEVEL);\n  } catch (e) { log(\"Green Line:\", String(e)); }\n});\nconst minutes = () => Math.max(0, num(\"wait\", 0));\nlet waited = minutes();\nonPrefs(() => {\n  const mine = ++change;\n  after(0.4, () => {\n    if (!on || mine !== change) return;\n    const now = minutes(), fresh = now !== waited;           // other settings show their result right away\n    waited = now;\n    build(fresh ? now * 60 : 0);\n  });\n});\nonSwitch(value => { on = !!value; change++; if (on) build(minutes() * 60); else clear(); });\nafter(0.5, () => { if (on) build(minutes() * 60); });\n"
+}
