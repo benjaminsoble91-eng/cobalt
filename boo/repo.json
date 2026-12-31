@@ -1,6 +1,6 @@
 {
- "name": "Boo",
- "description": "A cute ghost for your screen.",
+ "name": "Boo & friends",
+ "description": "Little things that float around your screen.",
  "packages": [
   {
    "id": "app.cobaltrepo.boo",
@@ -12,6 +12,17 @@
    "file": "packages/app.cobaltrepo.boo-1.0.0.json",
    "sha256": "a55fc001715561a71bda3069a2bdd56a90d70c817bad5222509ebdebc28a1bc6",
    "icon": "icons/app.cobaltrepo.boo.png"
+  },
+  {
+   "id": "app.cobaltrepo.bounce",
+   "name": "Bounce",
+   "version": "1.0.0",
+   "author": "Eugene",
+   "description": "A terminal logo and a present bounce around your screen like the old DVD screensaver, over everything, until you respring or reboot. They never block your taps.",
+   "section": "Fun",
+   "file": "packages/app.cobaltrepo.bounce-1.0.0.json",
+   "sha256": "8a2cf01326ae56fe9147df34371ecb1c07eaa21d966a52654c06eea658399a2a",
+   "icon": "icons/app.cobaltrepo.bounce.png"
   }
  ],
  "icon": "icon.png"
