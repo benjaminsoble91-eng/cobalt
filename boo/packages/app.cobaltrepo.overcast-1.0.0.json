@@ -1,0 +1,64 @@
+{
+ "id": "app.cobaltrepo.overcast",
+ "name": "Overcast",
+ "version": "1.0.0",
+ "author": "Eugene",
+ "description": "A calm grey theme: takes the color out of your app icons, widgets, badges, wallpaper and Control Center. Your own icons and layout stay. Pick how grey it gets and which parts change.",
+ "section": "Themes",
+ "prefs": [
+  {
+   "key": "grey",
+   "title": "How grey (%)",
+   "kind": "slider",
+   "min": 20,
+   "max": 100,
+   "step": 5,
+   "default": 100
+  },
+  {
+   "key": "icons",
+   "title": "App icons",
+   "kind": "switch",
+   "default": true
+  },
+  {
+   "key": "widgets",
+   "title": "Widgets",
+   "kind": "switch",
+   "default": true
+  },
+  {
+   "key": "badges",
+   "title": "Badges",
+   "kind": "switch",
+   "default": true
+  },
+  {
+   "key": "center",
+   "title": "Control Center",
+   "kind": "switch",
+   "default": true
+  },
+  {
+   "key": "wallpaper",
+   "title": "Wallpaper",
+   "kind": "switch",
+   "default": true
+  },
+  {
+   "key": "soft",
+   "title": "Soften the wallpaper (%)",
+   "kind": "slider",
+   "min": 0,
+   "max": 100,
+   "step": 5,
+   "default": 30
+  },
+  {
+   "key": "n",
+   "title": "The wallpaper switch also covers the Lock Screen, because iOS draws both in one place.",
+   "kind": "note"
+  }
+ ],
+ "script": "// Overcast - the Home Screen, the app icons and Control Center in calm grey.\n//\n// Nothing is replaced. A layer gets a filter that takes the color out, which the system's renderer does by itself, so it\n// stays while jinsb is closed. Glass must not be inside a filtered layer, or it can no longer see what is behind it: where\n// there may be glass, only the largest parts without any are filtered. Our filters carry a name, to find them again.\nconst NAME = \"overcast\", GLASS = /Material|Backdrop|Glass|VisualEffect|Portal|Pocket|ControlTemplateView/, MODULE = \"CCUIContentModuleContentContainerView\";\nlet on = true, change = 0, errors = 0, watching = 0, nodes = 0;\n\nconst guarded = (what, run) => { try { return run(); } catch (e) { if (errors++ < 12) log(\"Overcast:\", what, String(e)); return undefined; } };\nconst num = (key, usual) => { const v = pref(key), n = Number(v); return v === null || v === undefined || !isFinite(n) ? usual : n; };\nconst kind = o => String(o.class());\nconst amount = () => Math.max(0, Math.min(1, 1 - num(\"grey\", 100) / 100));\n\nfunction filter(type, value, mark) {\n  const f = cls(\"CAFilter\").filterWithType_(type);\n  f.call(\"setValue:forKey:\", value, \"inputAmount\");\n  f.setName_(mark);\n  return f;\n}\n// \"\" without a filter, our mark, or null if somebody else's filter is there\nfunction markOf(layer) {\n  const all = layer.filters();\n  if (!all || !all.length) return \"\";\n  const first = all[0], name = first && first.respondsToSelector_(\"name\") ? String(first.name()) : \"\";\n  return name.startsWith(NAME) ? name : null;\n}\nfunction grey(view, soft) {\n  const layer = view.layer(), mark = `${NAME} ${amount()} ${soft || 0}`, have = markOf(layer);\n  if (have === null || have === mark) return;\n  const list = [filter(\"colorSaturate\", amount(), mark)];\n  if (soft) list.push(filter(\"colorContrast\", 1 - soft, mark));\n  layer.setFilters_(list);\n}\nfunction clear(view) { const layer = view.layer(); if (markOf(layer)) layer.setFilters_(null); }\n\n// Greys everything below `view` that has no glass in it. True: there is none at all, so the caller can take it whole.\nfunction clean(view, depth) {\n  if (depth > 16 || ++nodes > 1500) return false;\n  const parts = view.subviews() || [], whole = parts.map(p => clean(p, depth + 1));\n  if (whole.every(Boolean) && !GLASS.test(kind(view)) && !GLASS.test(kind(view.layer()))) return true;\n  clear(view);\n  parts.forEach((p, i) => { if (whole[i]) grey(p); });\n  return false;\n}\nfunction greyInside(view) { nodes = 0; if (clean(view, 0)) grey(view); }\nfunction clearInside(view, depth) {\n  clear(view);\n  if (depth < 17) for (const p of view.subviews() || []) clearInside(p, depth + 1);\n}\n\n// ---- the wallpaper: its window's root view also holds the part that iOS draws in front of the clock ----\nfunction wallpapers() {\n  const found = [];\n  for (const w of cls(\"UIApplication\").sharedApplication().windows() || [])\n    if (w.windowLevel() < 0 && /Wallpaper/.test(kind(w))) { const root = (w.subviews() || [])[0]; if (root) found.push(root); }\n  return found;\n}\nfunction wallpaper() {\n  const wanted = on && pref(\"wallpaper\"), soft = num(\"soft\", 30) / 200;\n  for (const v of wallpapers()) if (wanted) grey(v, soft); else clear(v);\n}\n\n// ---- icons ----\nfunction icon(image) {\n  const name = kind(image), folder = /Folder/.test(name), widget = !folder && !/IconImageView/.test(name);\n  if (!on || !pref(widget ? \"widgets\" : \"icons\")) { if (folder || widget) clearInside(image, 0); else clear(image); return; }\n  if (folder || widget) greyInside(image); else grey(image);\n}\nfunction icons() {\n  let n = 0;\n  for (const v of views(\"SBIconView\")) guarded(\"icon\", () => { const image = v._iconImageView(); if (image) { icon(image); n++; } });\n  for (const v of views(\"SBIconBadgeView\")) guarded(\"badge\", () => { if (on && pref(\"badges\")) greyInside(v); else clearInside(v, 0); });\n  return n;\n}\nhook(\"SBIconImageView\", \"setIcon:location:animated:\", (self, orig) => {\n  orig();\n  if (on && pref(\"icons\")) guarded(\"new icon\", () => { if (!/Folder/.test(kind(self))) grey(self); });\n});\n\n// ---- Control Center ----\nfunction center() {\n  let n = 0;\n  for (const v of views(MODULE)) guarded(\"control\", () => { if (on && pref(\"center\")) greyInside(v); else clearInside(v, 0); n++; });\n  return n;\n}\n// Its views are made or changed while it opens, and again when a control is used.\nfunction watch(turn, left) {\n  if (turn !== watching || !on || !pref(\"center\")) return;\n  center();\n  const open = guarded(\"open\", () => cls(\"SBControlCenterController\").sharedInstance().isVisible());\n  if (left > 0 || open) after(left > 0 ? 0.2 : 1.5, () => watch(turn, left - 1));\n}\nhook(\"SBControlCenterController\", \"_willPresent\", (self, orig) => {\n  orig();\n  const turn = ++watching;\n  if (on && pref(\"center\")) after(0.02, () => watch(turn, 4));\n});\n\nfunction all() {\n  guarded(\"wallpaper\", wallpaper);\n  return `${icons()} icons, ${center()} controls`;\n}\nevery(15, () => { if (on) { guarded(\"wallpaper\", wallpaper); icons(); } });         // new pages, badges, folders and widgets\nonPrefs(() => { const mine = ++change; after(0.3, () => { if (on && mine === change) all(); }); });\nonSwitch(value => { on = !!value; change++; watching++; all(); });\nafter(0.5, () => { if (on) log(\"Overcast: on,\", all()); });\n"
+}
